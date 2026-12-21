@@ -252,11 +252,10 @@ class TestIdentifyType:
         url = "https://www.douyin.com/aweme/v1/web/user/profile/other/?sec_user_id=MS4w"
         assert url_parser.identify_type(url) == "user_home"
 
-    def test_identify_type_user_home_priority_over_video(self, url_parser: URLParser) -> None:
-        """同时含 /user/ 和 /video/ 时，user_home 优先。"""
-        # 实际不会出现，但验证优先级规则
-        url = "https://www.douyin.com/user/MS4w/video/123"
-        assert url_parser.identify_type(url) == "user_home"
+    def test_identify_type_modal_id_priority_over_user_path(self, url_parser: URLParser) -> None:
+        """query modal_id 优先于路径（在主页上点开作品浮层）。"""
+        url = "https://www.douyin.com/user/MS4wLjABAAAAabc123?modal_id=7000000000000000001"
+        assert url_parser.identify_type(url) == "video"
 
     def test_identify_type_share_video_path(self, url_parser: URLParser) -> None:
         """iesdouyin 分享链接 /share/video/{id} → 'video'。"""
@@ -457,15 +456,15 @@ class TestParse:
         """短链视频 → follow_redirect 返回抖音域名 Location，aweme_id 提取成功。"""
         text = "https://v.douyin.com/AbCd123/"
         mock_response = MagicMock(name="Response")
-        mock_response.headers = {"location": "https://www.douyin.com/video/9999"}
+        mock_response.headers = {"location": "https://www.douyin.com/video/7000000000000000007"}
         mock_response.url = "https://v.douyin.com/AbCd123/"
         mock_http_client.get.return_value = mock_response
 
         result = await url_parser.parse(text)
 
         assert result.type == "video"
-        assert result.url == "https://www.douyin.com/video/9999"
-        assert result.aweme_id == "9999"
+        assert result.url == "https://www.douyin.com/video/7000000000000000007"
+        assert result.aweme_id == "7000000000000000007"
         assert result.sec_user_id is None
         assert result.original_text == text
         mock_http_client.get.assert_awaited_once()
@@ -580,7 +579,7 @@ class TestParse:
         mock_http_client: MagicMock,
     ) -> None:
         """parse 保留 original_text 字段（含中文描述与多余空白）。"""
-        text = "  前后有空格  https://www.douyin.com/video/111  "
+        text = "  前后有空格  https://www.douyin.com/video/7000000000000000009  "
 
         result = await url_parser.parse(text)
 
@@ -594,14 +593,14 @@ class TestParse:
         """短链域名大写 V.DOUYIN.COM 仍触发 follow_redirect。"""
         text = "HTTPS://V.DOUYIN.COM/AbCd123/"
         mock_response = MagicMock(name="Response")
-        mock_response.headers = {"location": "https://www.douyin.com/video/222"}
+        mock_response.headers = {"location": "https://www.douyin.com/video/7000000000000000008"}
         mock_response.url = "HTTPS://V.DOUYIN.COM/AbCd123/"
         mock_http_client.get.return_value = mock_response
 
         result = await url_parser.parse(text)
 
         assert result.type == "video"
-        assert result.aweme_id == "222"
+        assert result.aweme_id == "7000000000000000008"
         mock_http_client.get.assert_awaited_once()
 
 

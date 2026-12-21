@@ -115,7 +115,7 @@ export async function fetchTaskItems(taskId: number): Promise<TaskItemResponse[]
 export async function startDownload(params: {
   source_type?: string;
   source_url?: string | null;
-  items?: { url: string; title?: string; author?: string; type?: string; aweme_id?: string; cover_url?: string; image_count?: number; no_watermark_url?: string; image_urls?: string[]; item_video_urls?: string[]; item_types?: string[] }[];
+  items?: { url: string; title?: string; author?: string; author_sec_id?: string; type?: string; aweme_id?: string; cover_url?: string; image_count?: number; duration?: string; no_watermark_url?: string; watermark_url?: string; image_urls?: string[]; item_video_urls?: string[]; item_types?: string[]; raw_json?: Record<string, unknown> }[];
   download_dir?: string;
 }): Promise<{ task_id: number; message: string }> {
   return request("/download/start", {
@@ -171,17 +171,34 @@ export interface ParseResult {
   url: string;
   title?: string;
   author?: string;
-  type?: "video" | "image_set" | "long_video" | "user_home";
+  author_sec_id?: string;
+  type?: "video" | "image_set" | "long_video" | "user_home" | "mix";
   aweme_id?: string;
+  sec_user_id?: string;
+  mix_id?: string;
   cover_url?: string;
   duration?: string;
   image_count?: number;
   no_watermark_url?: string;
+  watermark_url?: string;
   image_urls?: string[];
   item_video_urls?: string[];
   item_types?: string[];
   publish_time?: string;
+  raw_json?: Record<string, unknown>;
   error?: string;
+}
+
+/** 导出作品元数据（JSON / CSV），返回 Blob 供前端下载 */
+export async function exportMetadata(format: "json" | "csv", taskId?: number): Promise<Blob> {
+  const query = new URLSearchParams({ format });
+  if (taskId !== undefined) query.set("task_id", String(taskId));
+  const res = await fetch(`${API_BASE}/download/export?${query.toString()}`);
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  return res.blob();
 }
 
 export async function parseUrls(urls: string[]): Promise<ParseResult[]> {

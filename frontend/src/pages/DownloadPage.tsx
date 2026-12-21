@@ -30,6 +30,21 @@ export default function DownloadPage() {
     }
   };
 
+  const handleExportMetadata = async (format: "json" | "csv") => {
+    try {
+      const blob = await api.exportMetadata(format);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `metadata.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      addToast(`已导出 ${format.toUpperCase()} 元数据`, "success");
+    } catch (e) {
+      addToast(e instanceof Error ? e.message : "导出失败", "error");
+    }
+  };
+
   // 加载任务数据
   useEffect(() => {
     loadTasks();
@@ -96,6 +111,8 @@ export default function DownloadPage() {
         <Button variant="ghost" size="sm" onClick={pauseAll}>全部暂停</Button>
         <Button variant="ghost" size="sm" onClick={resumeAll}>全部开始</Button>
         <Button variant="ghost" size="sm" className="text-error" onClick={clearCompleted}>清空已完成</Button>
+        <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("json")}>导出 JSON</Button>
+        <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("csv")}>导出 CSV</Button>
         {stats.failed > 0 && (
           <Button variant="ghost" size="sm" className="text-warning" onClick={retryAllFailed}>
             全部失败重试

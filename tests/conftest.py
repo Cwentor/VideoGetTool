@@ -24,6 +24,7 @@ from app.repositories import (
 )
 from crawlers.signer import DEFAULT_USER_AGENT
 from crawlers.signer.abogus import ABogusSigner
+from crawlers.signer.models import SignedRequest
 from crawlers.signer.mstoken import MsTokenGenerator
 from crawlers.signer.verify_fp import VerifyFpGenerator
 from crawlers.signer.xbogus import XBogusSigner
@@ -185,19 +186,34 @@ class StubSigner:
     def __init__(self) -> None:
         self.last_url: str | None = None
         self.last_params: dict | None = None
+        self.last_cookie: str | None = None
         self.call_count: int = 0
 
-    def sign(self, url: str, params: dict, user_agent: str | None = None) -> dict:
-        """返回固定签名 dict，记录调用参数。"""
+    def sign(
+        self, url: str, params: dict, user_agent: str | None = None, cookie: str | None = None
+    ) -> SignedRequest:
+        """返回固定签名结果，记录调用参数。"""
+        import urllib.parse
+
         self.last_url = url
         self.last_params = dict(params)
+        self.last_cookie = cookie
         self.call_count += 1
-        return {
-            "X-Bogus": "stub_xbogus_28chars________",
-            "a_bogus": "stub_abogus_44chars_______________",
+        full_query = {
+            **{str(k): str(v) for k, v in (params or {}).items()},
             "msToken": "stub_mstoken_172chars" + "x" * 150,
-            "verifyFp": "verify_stub_" + "y" * 40,
+            "a_bogus": "stub_abogus_44chars_______________",
         }
+        return SignedRequest(
+            query=urllib.parse.urlencode(full_query),
+            params={
+                "msToken": full_query["msToken"],
+                "a_bogus": full_query["a_bogus"],
+            },
+            headers={},
+            signer="native",
+            algorithm="a_bogus",
+        )
 
 
 @pytest.fixture

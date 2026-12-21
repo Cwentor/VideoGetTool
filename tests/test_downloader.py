@@ -173,7 +173,7 @@ class TestPathDerivation:
         """video 类型路径：{download_dir}/{aweme_id}.mp4"""
         dl, item = _make_downloader_with_item(download_dir=str(tmp_path), aweme_id="aweme123")
         path = dl._get_final_path(item, "https://example.com/video.mp4")
-        assert path == tmp_path / "aweme123.mp4"
+        assert path == tmp_path / "aweme123" / "aweme123.mp4"
 
     def test_get_final_path_image_set(self, tmp_path: Path) -> None:
         """image_set 类型路径：{download_dir}/{基础名}/{基础名}-{index}.jpg"""
@@ -192,7 +192,7 @@ class TestPathDerivation:
             author="@张三",
         )
         path = dl._get_final_path(item, "https://example.com/video.mp4")
-        assert path == tmp_path / "@张三 - 一条测试视频.mp4"
+        assert path == tmp_path / "@张三 - 一条测试视频" / "@张三 - 一条测试视频.mp4"
 
     def test_get_final_path_sanitizes_illegal_chars(self, tmp_path: Path) -> None:
         """Windows 非法字符替换为下划线。"""

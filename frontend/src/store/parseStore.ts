@@ -9,12 +9,15 @@ export interface ParsedResult {
   url: string;
   title: string;
   author: string;
-  type: "video" | "image_set" | "long_video" | "user_home";
+  type: "video" | "image_set" | "long_video" | "user_home" | "mix";
   awemeId?: string;
+  authorSecId?: string;
   coverUrl?: string;
   duration?: string;
   imageCount?: number;
   noWatermarkUrl?: string;
+  watermarkUrl?: string;
+  rawJson?: Record<string, unknown>;
   imageUrls?: string[];
   itemVideoUrls?: string[];
   itemTypes?: string[];
@@ -81,12 +84,15 @@ parseUrls: async (urls: string[]) => {
           url: urls[i] || r.url || "",
           title: r.title || "",
           author: r.author || "",
+          authorSecId: r.author_sec_id,
           type: (r.type as ParsedResult["type"]) || "video",
           awemeId: r.aweme_id,
           coverUrl: r.cover_url,
           duration: r.duration,
           imageCount: r.image_count,
           noWatermarkUrl: r.no_watermark_url || undefined,
+          watermarkUrl: r.watermark_url || undefined,
+          rawJson: r.raw_json || undefined,
           imageUrls: r.image_urls || undefined,
           itemVideoUrls: r.item_video_urls || undefined,
           itemTypes: r.item_types || undefined,
@@ -127,12 +133,15 @@ parseUrls: async (urls: string[]) => {
             url: urls[k] || r.url || next[idx].url || "",
             title: r.title || "",
             author: r.author || "",
+            authorSecId: r.author_sec_id,
             type: (r.type as ParsedResult["type"]) || "video",
             awemeId: r.aweme_id,
             coverUrl: r.cover_url,
             duration: r.duration,
             imageCount: r.image_count,
             noWatermarkUrl: r.no_watermark_url || undefined,
+            watermarkUrl: r.watermark_url || undefined,
+            rawJson: r.raw_json || undefined,
             imageUrls: r.image_urls || undefined,
             itemVideoUrls: r.item_video_urls || undefined,
             itemTypes: r.item_types || undefined,
@@ -177,12 +186,15 @@ fetchHome: async (url: string, maxItems = 50) => {
           url: r.url || "",
           title: r.title || "",
           author: r.author || "",
+          authorSecId: r.author_sec_id,
           type: (r.type as ParsedResult["type"]) || "video",
           awemeId: r.aweme_id,
           coverUrl: r.cover_url,
           duration: r.duration,
           imageCount: r.image_count,
           noWatermarkUrl: r.no_watermark_url || undefined,
+          watermarkUrl: r.watermark_url || undefined,
+          rawJson: r.raw_json || undefined,
           imageUrls: r.image_urls || undefined,
           itemVideoUrls: r.item_video_urls || undefined,
           itemTypes: r.item_types || undefined,
@@ -240,11 +252,15 @@ fetchHome: async (url: string, maxItems = 50) => {
           url: item.url,
           title: item.title,
           author: item.author,
+          author_sec_id: item.authorSecId,
           type: item.type,
           aweme_id: item.awemeId,
           cover_url: item.coverUrl,
           image_count: item.imageCount,
+          duration: item.duration,
           no_watermark_url: item.noWatermarkUrl,
+          watermark_url: item.watermarkUrl,
+          raw_json: item.rawJson,
           image_urls: filteredUrls,
           item_video_urls: filteredVideoUrls,
           item_types: filteredTypes,
@@ -262,13 +278,27 @@ fetchHome: async (url: string, maxItems = 50) => {
   },
 }));
 
-/** 从文本中提取抖音链接 */
+/** 从文本中提取待解析条目：抖音链接、分享文案或裸 aweme_id */
 export function extractLinks(text: string): string[] {
-  const urlPattern = /https?:\/\/[^\s，。、！？,;；)）\]]+/g;
-  const matches = text.match(urlPattern);
-  if (!matches) return [];
-  return matches.filter((url) => {
-    const lower = url.toLowerCase();
-    return lower.includes("douyin.com") || lower.includes("iesdouyin.com");
-  });
+  const tokens: string[] = [];
+  const urlPattern = /https?:\/\/[^\s，。、！？,;；)）\]}>"']+/g;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^\d+$/.test(line)) {
+      tokens.push(line);
+      continue;
+    }
+    const matches = line.match(urlPattern);
+    const douyinUrls = (matches || [])
+      .map((url) => url.replace(/[.,;:!?)\]}。，；：！？】》」』"']+$/g, ""))
+      .filter((url) => /(^https?:\/\/([^/]+\.)?(douyin|iesdouyin)\.com)(\/|$)/i.test(url));
+    if (douyinUrls.length > 0) {
+      tokens.push(...douyinUrls);
+    } else if (!matches && /(抖音|douyin|复制打开)/i.test(line)) {
+      // 分享文案可能缺少 http 链接，交由后端返回明确错误
+      tokens.push(line);
+    }
+  }
+  return tokens;
 }

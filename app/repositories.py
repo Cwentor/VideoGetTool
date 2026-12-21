@@ -90,6 +90,8 @@ def _row_to_task_item(row: sqlite3.Row) -> TaskItem:
         page=_row_get(row, "page") or 0,
         audio_url=_row_get(row, "audio_url") or "",
         dash_merged=_row_get(row, "dash_merged") or "",
+        fallback_url=_row_get(row, "fallback_url") or "",
+        output_dir=_row_get(row, "output_dir") or "",
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -297,9 +299,10 @@ class TaskItemRepository:
                      downloaded_bytes, total_bytes, retry_count, fail_reason,
                      local_path, selected_image_indices, item_types,
                      bvid, cid, page, audio_url, dash_merged,
+                     fallback_url, output_dir,
                      created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?)
+                        ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item.task_id,
@@ -325,6 +328,8 @@ class TaskItemRepository:
                     item.page,
                     item.audio_url,
                     item.dash_merged,
+                    item.fallback_url,
+                    item.output_dir,
                     created_at,
                     updated_at,
                 ),
@@ -509,6 +514,22 @@ class TaskItemRepository:
             self._conn.execute(
                 "UPDATE task_items SET dash_merged = ?, updated_at = ? WHERE id = ?",
                 ("1" if merged else "", now_iso(), item_id),
+            )
+
+    def update_douyin_urls(self, item_id: int, url: str, fallback_url: str) -> None:
+        """更新抖音主直链与带水印回退直链（直链过期重解析后回填）。"""
+        with self._conn:
+            self._conn.execute(
+                "UPDATE task_items SET url = ?, fallback_url = ?, updated_at = ? WHERE id = ?",
+                (url, fallback_url, now_iso(), item_id),
+            )
+
+    def update_output_dir(self, item_id: int, output_dir: str) -> None:
+        """持久化任务项的单作品输出目录，供断点续传/重试复用。"""
+        with self._conn:
+            self._conn.execute(
+                "UPDATE task_items SET output_dir = ?, updated_at = ? WHERE id = ?",
+                (output_dir, now_iso(), item_id),
             )
 
     def delete(self, item_id: int) -> None:
@@ -759,6 +780,20 @@ class MetadataRepository:
             "SELECT * FROM metadata WHERE task_item_id = ?", (task_item_id,)
         ).fetchone()
         return _row_to_metadata(row) if row else None
+
+    def list_by_task(self, task_id: int) -> list[Metadata]:
+        """按任务 ID 查询其全部任务项的元数据（用于 JSON/CSV 导出）。"""
+        rows = self._conn.execute(
+            "SELECT m.* FROM metadata m JOIN task_items ti ON ti.id = m.task_item_id "
+            "WHERE ti.task_id = ? ORDER BY ti.id",
+            (task_id,),
+        ).fetchall()
+        return [_row_to_metadata(row) for row in rows]
+
+    def list_all(self) -> list[Metadata]:
+        """查询全部元数据，按 id 排序。"""
+        rows = self._conn.execute("SELECT * FROM metadata ORDER BY id").fetchall()
+        return [_row_to_metadata(row) for row in rows]
 
 
 class SubscriptionRepository:

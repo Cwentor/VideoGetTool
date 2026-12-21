@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """签名端到端冒烟测试（审计 M12 / A4）。
 
-背景：抖音签名参数（Chrome UA、version_code=170400、固定 env 指纹）过期时，
+背景：抖音签名参数（Chrome UA、version_code、环境指纹、访客参数）过期时，
 全部 Web API 请求会返回 461/412/验证页，且 CI 无法提前感知。本脚本用开发者
 自备的 Cookie 对 detail 接口发起一次**真实请求**，断言服务端正常返回业务
 JSON 且 ``status_code == 0``，从而验证"签名参数当前仍被服务端接受"。
@@ -41,6 +41,7 @@ from crawlers.exceptions import (  # noqa: E402
     CookieInvalidError,
     NetworkError,
     RateLimitedError,
+    SignatureRejectedError,
     SignError,
     VerifyRequiredError,
 )
@@ -80,14 +81,19 @@ async def _run_smoke(cookie: str, aweme_id: str) -> int:
     http_client = HttpClient(cookie_repo, signer)
     try:
         try:
-            params = {"aweme_id": aweme_id, **api_spec.COMMON_FIXED_PARAMS}
+            params = api_spec.build_detail_params(aweme_id)
             response = await http_client.get(
                 api_spec.AWEME_DETAIL_URL,
                 params=params,
                 use_cookie_pool=False,  # 冒烟用显式 Cookie，不走池
                 cookie=cookie,
             )
-        except (CookieInvalidError, RateLimitedError, VerifyRequiredError) as e:
+        except (
+            CookieInvalidError,
+            RateLimitedError,
+            VerifyRequiredError,
+            SignatureRejectedError,
+        ) as e:
             # 461/412/验证页：签名参数或 Cookie 已不被服务端接受
             print(f"[FAIL] 签名链路被服务端拒绝: {e}")
             print("提示: 请更新 crawlers/api_spec.py 的 version_code/固定参数、")
