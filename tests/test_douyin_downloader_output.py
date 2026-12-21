@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 
+import downloader.downloader as downloader_module
 from app.database import get_memory_connection
 from app.models import Cookie, Metadata, Task, TaskItem
 from app.repositories import (
@@ -131,7 +132,10 @@ def _handler(media: dict[str, bytes], cover: bytes = b"cover-bytes"):
 
 
 class TestVideoOutputLayout:
-    async def test_video_download_writes_work_dir_and_aux_files(self, tmp_path: Path) -> None:
+    async def test_video_download_writes_work_dir_and_aux_files(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(downloader_module, "WRITE_AUXILIARY_FILES", True)
         conn, _, item_repo, reporter, item, _, _ = _setup_item(tmp_path)
         handler = _handler({"https://cdn.example.com/video.mp4": b"video-bytes"})
         dl = _downloader(conn, reporter, handler)
@@ -152,6 +156,21 @@ class TestVideoOutputLayout:
         assert saved is not None and saved.status == "completed"
         assert saved.local_path == str((work_dir / f"{base}.mp4").resolve())
         assert saved.output_dir == str(work_dir)
+
+    async def test_auxiliary_files_disabled_by_default(self, tmp_path: Path) -> None:
+        conn, _, item_repo, reporter, item, _, _ = _setup_item(tmp_path)
+        handler = _handler({"https://cdn.example.com/video.mp4": b"video-bytes"})
+        dl = _downloader(conn, reporter, handler)
+        result = await dl.download(item)
+        base = "作者A - 作品标题"
+        work_dir = tmp_path / base
+        assert result.success is True
+        assert (work_dir / f"{base}.mp4").read_bytes() == b"video-bytes"
+        assert (work_dir / "cover.jpg").exists()
+        assert not (work_dir / "desc.txt").exists()
+        assert not (work_dir / "raw.json").exists()
+        assert not (work_dir / "metadata.json").exists()
+        assert not (work_dir / "metadata.csv").exists()
 
     async def test_duplicate_titles_get_numbered_work_dirs(self, tmp_path: Path) -> None:
         conn, _, item_repo, reporter, first, _, _ = _setup_item(tmp_path)
@@ -190,7 +209,8 @@ class TestVideoOutputLayout:
         assert Path(first.local_path) == Path(second.local_path)
         assert not (tmp_path / "作者A - 作品标题 (2)").exists()
 
-    async def test_csv_metadata_format(self, tmp_path: Path) -> None:
+    async def test_csv_metadata_format(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(downloader_module, "WRITE_AUXILIARY_FILES", True)
         conn, _, _, reporter, item, _, _ = _setup_item(tmp_path, metadata_format="csv")
         handler = _handler({"https://cdn.example.com/video.mp4": b"video-bytes"})
         dl = _downloader(conn, reporter, handler)
@@ -205,7 +225,8 @@ class TestVideoOutputLayout:
 
 
 class TestImageSetOutput:
-    async def test_image_set_writes_items_and_metadata(self, tmp_path: Path) -> None:
+    async def test_image_set_writes_items_and_metadata(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(downloader_module, "WRITE_AUXILIARY_FILES", True)
         urls = "https://cdn.example.com/p1.jpg\nhttps://cdn.example.com/clip.mp4"
         conn, _, item_repo, reporter, item, _, _ = _setup_item(
             tmp_path,

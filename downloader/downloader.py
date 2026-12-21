@@ -59,6 +59,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+# 辅助文本/元数据文件默认关闭写盘；保留实现，需要时置 True 即可恢复
+WRITE_AUXILIARY_FILES: bool = False
+
 # === 常量（设计文档 5.2 / 5.3 节）===
 
 # 流式接收块大小 64KB
@@ -814,10 +817,17 @@ class Downloader:
         work_dir: Path,
         local_path: Path | str | None = None,
     ) -> None:
-        """保存封面、描述文本、raw JSON 与元数据文件（失败不影响主下载）。"""
+        """保存封面与辅助输出（失败不影响主下载）。
+
+        desc.txt / raw.json / metadata.* 由模块开关 ``WRITE_AUXILIARY_FILES`` 控制，
+        当前默认关闭写盘，但实现与元数据入库逻辑保留。
+        """
         if self._is_bilibili_item(task_item):
             return
         try:
+            await self._save_cover(task_item, work_dir)
+            if not WRITE_AUXILIARY_FILES:
+                return
             metadata = (
                 self._metadata_repo.get_by_task_item(task_item.id)
                 if task_item.id is not None
@@ -825,7 +835,6 @@ class Downloader:
             )
             if metadata is None and task_item.aweme_id and self._can_reparse():
                 metadata = await self._reparse_metadata(task_item)
-            await self._save_cover(task_item, work_dir)
             if metadata is not None:
                 desc = metadata.desc or metadata.title or task_item.title or ""
                 if desc:
