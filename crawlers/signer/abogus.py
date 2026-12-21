@@ -1,330 +1,375 @@
-"""A_Bogus 签名算法（纯 Python 自主实现）。
+"""A-Bogus 签名（按抖音 Web 端 ``bdms.js`` 可观察输出行为独立实现）。
 
-A_Bogus 是 X-Bogus 的升级版，引入了浏览器环境信息参与签名计算。
-基于抖音 Web 前端 A_Bogus 算法的公开原理分析自主实现，不依赖任何
-JS 执行环境，仅使用 Python 标准库。
+输入为编码后的查询参数串、请求体与 User-Agent；输出为 44 字符左右的
+可逆签名串。签名内嵌查询串、请求体、UA 的 SM3 摘要片段、毫秒时钟与浏览器
+环境指纹，随机噪声不进入可恢复字段。
 
-算法核心流程：
-    1. 由毫秒时间戳生成 4 字节随机前缀（lm_part1）
-    2. 用固定种子构建 256 字节 S-Box（类似 RC4 KSA 的打乱）
-    3. 将请求参数、User-Agent、浏览器环境信息组合构建 29 字节输入数据（lm_in）
-    4. 用 S-Box 对 lm_in 进行 RC4-like 流密码加密，得到 29 字节密文（lm_part2）
-    5. 拼接前缀 + 密文 = 33 字节混淆串
-    6. 使用自定义字符表进行 Base64 变体编码，输出 44 字符 a_bogus 值
-
-参考方向（仅参考原理，不 vendoring 代码）：
-    - 公开的 A_Bogus 算法逆向分析文档
-    - Evil0ctal/Douyin_TikTok_Download_API 项目的设计思路
-
-输入/输出契约：
-    - 输入：请求参数字典 params + User-Agent 字符串
-    - 输出：44 字符的 a_bogus 签名字符串
-    - 同一输入 + 同一时间戳产生确定输出
+该实现不复制参考仓库源码，只依据公开协议事实与平台输出向量校验。
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
+import random
 import time
 import urllib.parse
+from collections.abc import Sequence
 
 from crawlers.exceptions import SignError
+from crawlers.signer.sm3 import sm3_array
 
-# 自定义 Base64 变体字符表（64 字符，无填充符）
-# 来源：抖音 Web 前端 webmssdk.js 中的常量，与 X-Bogus 的字符表不同
-_ABOGUS_BASE64_TABLE: str = "Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe"
+# 两个字符表：s3 用于 UA 摘要中间编码，s4 用于最终签名编码
+ALPHABET_S3 = "ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe"
+ALPHABET_S4 = "Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe"
 
-# S-Box 打乱用的固定种子（对应抖音前端 \xD3）
-_SBOX_SEED: int = 211
+_SALT = "dhzx"
+_HEADER_MAGIC = (3, 82)
+_SDK_VERSION = (1, 0, 1, 0)
+_PAYLOAD_KEY = 0xD3
+_FORTNIGHT_EPOCH_MS = 1_721_836_800_000
+_PAGE_ID = 6241
+_AID = 6383
+_ENV_FLAGS = 1
+_DETECT_FLAGS = 14
+_NR_FLAGS = 0x21
+_NR_TAG = (0, 0, 0, 0)
+_TRIPWIRE_LOCKED = 3
+_CALL_BUCKET = 6
 
-# RC4 流密码密钥（UA 处理用，与 X-Bogus 共用设计思路）
-_UA_RC4_KEY: bytes = bytes([0, 1, 14])
+DEFAULT_BROWSER_INFO = "1920|947|1920|1032|1920|1032|1920|1080|Win32"
 
-# lm_in 固定环境信息字节（模拟 PC Chrome 浏览器环境指纹）
-# 来源：抖音前端采集的浏览器环境信息，包括屏幕分辨率、时区等
-_ENV_FINGERPRINT: tuple[int, ...] = (
-    0,
-    4,
-    0,  # 固定头部
-    0,
-    1,
-    0,  # 固定标识
-)
+_NOISE_MASKS = (0x91, 0x42, 0x2C)
+_DATA_MASKS = (0x6E, 0xBD, 0xD3)
+_TRIPWIRE_SET = 0xB2
+_TRIPWIRE_FREE = 0x4D
 
-# lm_in 固定尾部字节
-_LM_IN_TAIL: tuple[int, ...] = (14, 3)
+_FIELD_ORDER: tuple[str, ...] = (
+    "L34", "L44", "L56", "L61", "L73", "L29", "L70", "L45", "L35", "L49",
+    "L38", "L66", "L51", "L68", "L28", "L48", "L64", "L47", "L30", "L71",
+    "L26", "L55", "L31", "L69", "L59", "L40", "L62", "L63", "L27", "L72",
+    "L41", "L74", "L57", "L52", "L42", "L39", "L33", "L67", "L53", "L43",
+    "L65", "L46", "L36", "L24", "L60", "L32", "L79", "L80", "L84", "L85",
+)  # fmt: skip
+
+# (slots, digest indices, canary triple)
+_DIGEST_CHAINS: dict[str, tuple[tuple[str, str, str], tuple[int, int], tuple[int, int, int]]] = {
+    "query": (("L48", "L49", "L51"), (9, 18), (3, 11, 12)),
+    "body": (("L52", "L53", "L55"), (10, 19), (4, 8, 9)),
+    "user_agent": (("L56", "L57", "L59"), (11, 21), (5, 12, 13)),
+}
+
+_BROWSER_FAMILY_OFFSETS = {
+    "chrome": 0,
+    "firefox": 40,
+    "safari": 81,
+    "edge": 125,
+    "huawei": 170,
+    "other": 210,
+}
 
 
-def _build_sbox() -> list[int]:
-    """构建 256 字节 S-Box。
+def _js_bytes(text: str) -> bytes:
+    """按 JS UTF-16 code unit 规则取字节（非 UTF-8）。"""
+    units = text.encode("utf-16-le")
+    out = bytearray()
+    for index in range(0, len(units), 2):
+        code = units[index] | (units[index + 1] << 8)
+        if code & 0xFF00:
+            out.append(code >> 8)
+        out.append(code & 0xFF)
+    return bytes(out)
 
-    初始化为 [255, 254, ..., 0] 递减数组，用固定种子 211 (\xd3)
-    通过类似 RC4 KSA 的方式打乱顺序。
 
-    返回:
-        256 字节 S-Box。
-    """
-    sbox = [255 - i for i in range(256)]
+def _le_bytes(value: int, count: int) -> list[int]:
+    return [(value >> (8 * index)) & 0xFF for index in range(count)]
+
+
+def _sdk_rc4(key: bytes, data: bytes) -> bytes:
+    """与标准 RC4 不同的 S 盒初始化与密钥调度变体。"""
+    box = [255 - index for index in range(256)]
+    cursor = 0
+    for index in range(256):
+        cursor = (cursor * box[index] + cursor + key[index % len(key)]) % 256
+        box[index], box[cursor] = box[cursor], box[index]
+    out = bytearray(len(data))
+    i = 0
     j = 0
-    for i in range(256):
-        val = sbox[i]
-        # j = (j * val + j + seed) % 256
-        j = (j + j * val + _SBOX_SEED) % 256
-        sbox[i], sbox[j] = sbox[j], sbox[i]
-    return sbox
+    for position, byte in enumerate(data):
+        i = (i + 1) % 256
+        j = (j + box[i]) % 256
+        box[i], box[j] = box[j], box[i]
+        out[position] = byte ^ box[(box[i] + box[j]) % 256]
+    return bytes(out)
 
 
-def _build_timestamp_prefix(timestamp_ms: int) -> bytes:
-    """由毫秒时间戳生成 4 字节前缀。
+def _b64encode(data: bytes, alphabet: str) -> str:
+    table = alphabet
+    out: list[str] = []
+    for offset in range(0, len(data), 3):
+        chunk = data[offset : offset + 3]
+        value = int.from_bytes(chunk + b"\x00" * (3 - len(chunk)), "big")
+        digits = [(value >> shift) & 0x3F for shift in (18, 12, 6, 0)]
+        out.extend(table[digit] for digit in digits[: len(chunk) + 1])
+    out.append("=" * ((4 - len(out) % 4) % 4))
+    return "".join(out)
 
-    提取时间戳的低 16 位，通过位运算组合为 4 字节，
-    每字节融合时间戳信息与固定掩码。
 
-    参数:
-        timestamp_ms: 毫秒级 Unix 时间戳。
+def _mask_pair(
+    pair: tuple[int, int],
+    rng: random.Random,
+    *,
+    low: int | None = None,
+    high: int | None = None,
+) -> list[int]:
+    draw = int(rng.random() * 65535)
+    low_byte = draw & 0xFF if low is None else low & 0xFF
+    high_byte = (draw >> 8) & 0xFF if high is None else high & 0xFF
+    return [
+        (low_byte & 0xAA) | (pair[0] & 0x55),
+        (low_byte & 0x55) | (pair[0] & 0xAA),
+        (high_byte & 0xAA) | (pair[1] & 0x55),
+        (high_byte & 0x55) | (pair[1] & 0xAA),
+    ]
 
-    返回:
-        4 字节前缀。
-    """
-    n1 = timestamp_ms & 0xFF
-    n2 = (timestamp_ms >> 8) & 0xFF
-    return bytes(
-        [
-            (n1 & 0xAA) | 0x01,
-            (n1 & 0x55) | 0x02,
-            (n2 & 0xAA) | 0x40,
-            (n2 & 0x55) | 0x02,
-        ]
+
+def _expand_noise(body: bytes, rng: random.Random) -> bytes:
+    out = bytearray()
+    for offset in range(0, len(body), 3):
+        group = body[offset : offset + 3]
+        if len(group) < 3:
+            out.append(group[0])
+            if len(group) > 1 and group[1]:
+                out.append(group[1])
+            continue
+        noise = int(rng.random() * 1000) & 0xFF
+        for mask, data_mask, byte in zip(_NOISE_MASKS, _DATA_MASKS, group, strict=True):
+            out.append((noise & mask) | (byte & data_mask))
+        out.append(
+            (group[0] & _NOISE_MASKS[0])
+            | (group[1] & _NOISE_MASKS[1])
+            | (group[2] & _NOISE_MASKS[2])
+        )
+    return bytes(out)
+
+
+def _browser_family(user_agent: str) -> str:
+    lowered = user_agent.lower()
+    if "edg" in lowered:
+        return "edge"
+    if "huawei" in lowered:
+        return "huawei"
+    if "firefox" in lowered:
+        return "firefox"
+    if "chrome" in lowered:
+        return "chrome"
+    if "safari" in lowered:
+        return "safari"
+    return "other"
+
+
+def _header_noise(user_agent: str, rng: random.Random) -> int:
+    base = _BROWSER_FAMILY_OFFSETS[_browser_family(user_agent)]
+    return (base + int(rng.random() * 40)) & 0xFF
+
+
+def _probe_byte(rng: random.Random) -> int:
+    value = int(rng.random() * 240)
+    return value + value % 2 + 1 if value > 109 else value
+
+
+def _tripwire_byte(rng: random.Random) -> int:
+    return (int(rng.random() * 255) & _TRIPWIRE_FREE) | _TRIPWIRE_SET
+
+
+def _first_canary(digest: Sequence[int], offset: int, sentinel: int, fallback: int) -> int:
+    for value in digest[offset:]:
+        if value != sentinel:
+            return value
+    return fallback
+
+
+def _digest_pair(text: str) -> list[int]:
+    return sm3_array(sm3_array(text + _SALT))
+
+
+def _digest_user_agent(user_agent: str, rng: random.Random) -> list[int]:
+    del rng  # UA 摘要本身不带随机数，保留参数便于将来代理配置
+    key = bytes((_ENV_FLAGS // 256, _ENV_FLAGS % 256, _DETECT_FLAGS % 256))
+    raw = bytes(byte & 0xFF for byte in _js_bytes(user_agent.strip()))
+    sealed = _sdk_rc4(key, raw)
+    return sm3_array(_b64encode(sealed, ALPHABET_S3))
+
+
+def _chain_values(
+    chain: tuple[tuple[str, str, str], tuple[int, int], tuple[int, int, int]],
+    digest: Sequence[int],
+) -> tuple[int, int, int]:
+    slots, indices, canary = chain
+    del slots
+    first, second = indices
+    return digest[first], digest[second], _first_canary(digest, *canary)
+
+
+def _browser_info_from_screen(width: int, height: int, platform: str) -> str:
+    avail_height = max(height - 48, 1)
+    inner_height = max(avail_height - 85, 1)
+    return "|".join(
+        str(value)
+        for value in (
+            width,
+            inner_height,
+            width,
+            avail_height,
+            width,
+            avail_height,
+            width,
+            height,
+            platform,
+        )
     )
 
 
-def _double_md5(data: bytes) -> bytes:
-    """计算双重 MD5 哈希（MD5(MD5(data))）。
-
-    参数:
-        data: 原始字节序列。
-
-    返回:
-        16 字节哈希值。
-    """
-    return hashlib.md5(hashlib.md5(data).digest()).digest()
-
-
-def _rc4_ua(user_agent: str) -> bytes:
-    """对 User-Agent 进行 RC4 加密后再 base64 编码。
-
-    使用固定密钥 [0, 1, 14] 对 UA 进行 RC4 流密码加密，
-    再将密文进行 base64 编码，供后续 MD5 盐值计算使用。
-
-    参数:
-        user_agent: User-Agent 字符串。
-
-    返回:
-        base64 编码后的加密 UA 字节。
-    """
-    # RC4 KSA
-    s_box = list(range(256))
-    j = 0
-    key = _UA_RC4_KEY
-    key_len = len(key)
-    for i in range(256):
-        j = (j + s_box[i] + key[i % key_len]) % 256
-        s_box[i], s_box[j] = s_box[j], s_box[i]
-
-    # RC4 PRGA
-    ua_bytes = user_agent.encode("utf-8")
-    i = 0
-    j = 0
-    result = bytearray(len(ua_bytes))
-    for k in range(len(ua_bytes)):
-        i = (i + 1) % 256
-        j = (j + s_box[i]) % 256
-        s_box[i], s_box[j] = s_box[j], s_box[i]
-        result[k] = ua_bytes[k] ^ s_box[(s_box[i] + s_box[j]) % 256]
-
-    return base64.b64encode(bytes(result))
-
-
-def _build_lm_in(params_str: str, user_agent: str, timestamp_ms: int) -> bytes:
-    """构建 29 字节输入数据 lm_in。
-
-    将请求参数串、User-Agent、浏览器环境信息组合，通过双重 MD5 盐值
-    和位运算处理，生成 29 字节的中间数据。
-
-    参数:
-        params_str: 序列化后的查询参数串。
-        user_agent: User-Agent 字符串。
-        timestamp_ms: 毫秒级 Unix 时间戳。
-
-    返回:
-        29 字节输入数据。
-    """
-    # 参数串和 UA 的盐值
-    salt_params = _double_md5(params_str.encode("utf-8"))
-    salt_ua = hashlib.md5(_rc4_ua(user_agent)).digest()
-
-    # 组合 29 字节 lm_in
-    # 结构：环境信息 + 参数盐值 + UA 盐值 + 时间戳 + 校验位
-    lm_in = bytearray()
-    lm_in.extend(_ENV_FINGERPRINT)  # 字节 0-5: 环境信息 (6 字节)
-    lm_in.append(salt_params[14])  # 字节 6: 参数盐值
-    lm_in.append(salt_params[15])  # 字节 7
-    lm_in.append(salt_ua[14])  # 字节 8: UA 盐值
-    lm_in.append(salt_ua[15])  # 字节 9
-    lm_in.append(salt_params[0])  # 字节 10
-    lm_in.append(salt_params[1])  # 字节 11
-    lm_in.append(salt_params[2])  # 字节 12
-    lm_in.append(salt_params[3])  # 字节 13
-    lm_in.append(salt_ua[0])  # 字节 14
-    lm_in.append(salt_ua[1])  # 字节 15
-    lm_in.append(salt_ua[2])  # 字节 16
-    lm_in.append(salt_ua[3])  # 字节 17
-    lm_in.append(salt_params[4])  # 字节 18
-    lm_in.append(salt_params[5])  # 字节 19
-    # 时间戳信息 (4 字节)
-    lm_in.append((timestamp_ms >> 24) & 0xFF)  # 字节 20
-    lm_in.append((timestamp_ms >> 16) & 0xFF)  # 字节 21
-    lm_in.append((timestamp_ms >> 8) & 0xFF)  # 字节 22
-    lm_in.append(timestamp_ms & 0xFF)  # 字节 23
-    # 更多盐值
-    lm_in.append(salt_ua[4])  # 字节 24
-    lm_in.append(salt_ua[5])  # 字节 25
-    lm_in.append(salt_params[6])  # 字节 26
-    # 固定尾部
-    lm_in.extend(_LM_IN_TAIL)  # 字节 27-28: 固定尾部 (2 字节)
-
-    return bytes(lm_in)
-
-
-def _rc4_like_encrypt(sbox: list[int], data: bytes) -> bytes:
-    """使用 S-Box 对数据进行 RC4-like 流密码加密。
-
-    与标准 RC4 的 PRGA 类似，但索引从 1 开始，且使用 S-Box 而非
-    标准 RC4 的 KSA 结果。
-
-    参数:
-        sbox: 256 字节 S-Box（会被原地修改）。
-        data: 待加密数据。
-
-    返回:
-        加密后的数据（长度与 data 相同）。
-    """
-    z = 0
-    result = bytearray(len(data))
-    for i in range(len(data)):
-        a = (i + 1) % 256
-        c = sbox[a]
-        z = (z + c) % 256
-        e = sbox[z]
-        sbox[a], sbox[z] = sbox[z], sbox[a]
-        g = (e + c) % 256
-        result[i] = data[i] ^ sbox[g]
-    return bytes(result)
-
-
-def _abogus_base64_encode(data: bytes) -> str:
-    """使用自定义字符表进行 Base64 变体编码。
-
-    每 3 字节为一组，组合为 24 位整数，拆分为 4 个 6 位索引，查表得到 4 字符。
-    33 字节 / 3 = 11 组，输出 44 字符。
-
-    参数:
-        data: 33 字节待编码数据。
-
-    返回:
-        44 字符编码结果。
-    """
-    result: list[str] = []
-    for i in range(0, len(data), 3):
-        n0 = data[i]
-        n1 = data[i + 1]
-        n2 = data[i + 2]
-        base = (n0 << 16) | (n1 << 8) | n2
-        result.append(_ABOGUS_BASE64_TABLE[(base & 0xFC0000) >> 18])
-        result.append(_ABOGUS_BASE64_TABLE[(base & 0x3F000) >> 12])
-        result.append(_ABOGUS_BASE64_TABLE[(base & 0xFC0) >> 6])
-        result.append(_ABOGUS_BASE64_TABLE[base & 0x3F])
-    return "".join(result)
-
-
-def _serialize_params(params: dict) -> str:
-    """将参数字典序列化为查询参数串。
-
-    按抖音前端的参数序列化方式，使用 urlencode 编码。
-    参数按字典插入顺序排列。
-
-    参数:
-        params: 请求参数字典。
-
-    返回:
-        序列化后的查询参数串。
-    """
-    return urllib.parse.urlencode(params)
+def browser_info_for_screen(width: int, height: int, platform: str = "Win32") -> str:
+    """由屏幕尺寸生成一组自洽的浏览器窗口几何字符串。"""
+    return _browser_info_from_screen(width, height, platform)
 
 
 class ABogusSigner:
-    """A_Bogus 签名算法。
+    """A-Bogus 签名器（兼容原 ``sign(params, user_agent)`` 接口）。"""
 
-    输入：请求参数字典 + User-Agent。
-    输出：44 字符的 a_bogus 签名字符串。
-
-    同一输入 + 同一时间戳产生确定输出。生产环境使用当前时间戳，
-    测试时可注入固定时间戳以确保确定性。
-    """
-
-    def __init__(self, timestamp_ms: int | None = None) -> None:
-        """初始化 A_Bogus 签名器。
-
-        参数:
-            timestamp_ms: 固定毫秒级 Unix 时间戳，用于测试时确保确定性输出。
-                None 时使用当前时间戳。
-        """
+    def __init__(
+        self,
+        timestamp_ms: int | None = None,
+        rng: random.Random | None = None,
+        browser_info: str = DEFAULT_BROWSER_INFO,
+    ) -> None:
         self._timestamp_ms = timestamp_ms
+        self._rng = rng or random.Random()
+        self._browser_info = browser_info
 
-    def sign(self, params: dict, user_agent: str) -> str:
-        """生成 a_bogus 签名。
+    def _build_fields(
+        self,
+        query: str,
+        body: str,
+        user_agent: str,
+        now_ms: int,
+    ) -> dict[str, int]:
+        info_bytes = _js_bytes(self._browser_info)
+        tail_bytes = _js_bytes(f"{(now_ms + 3) & 0xFF},")
+        ink = now_ms - 1
+        fortnights = (now_ms - _FORTNIGHT_EPOCH_MS) // (1000 * 60 * 60 * 24 * 14)
+        fields: dict[str, int] = {
+            "L24": 41,
+            "L26": fortnights,
+            "L27": _CALL_BUCKET,
+            "L28": 3,
+            "L35": _ENV_FLAGS & 0xFF,
+            "L36": (_ENV_FLAGS // 256) & 0xFF,
+            "L38": _NR_FLAGS & 0xFF,
+            "L39": (_NR_FLAGS >> 8) & 0xFF,
+            "L66": _TRIPWIRE_LOCKED,
+            "L79": len(info_bytes) & 0xFF,
+            "L80": (len(info_bytes) >> 8) & 0xFF,
+            "L84": len(tail_bytes) & 0xFF,
+            "L85": (len(tail_bytes) >> 8) & 0xFF,
+        }
+        for index, byte in enumerate(_le_bytes(now_ms, 6)):
+            fields[f"L{29 + index}"] = byte
+        for index, byte in enumerate(_le_bytes(_DETECT_FLAGS, 4)):
+            fields[f"L{44 + index}"] = byte
+        for index, byte in enumerate(_NR_TAG):
+            fields[f"L{40 + index}"] = byte
+        for index, byte in enumerate(_le_bytes(ink, 6)):
+            fields[f"L{60 + index}"] = byte
+        for index, byte in enumerate(_le_bytes(_PAGE_ID, 4)):
+            fields[f"L{67 + index}"] = byte
+        for index, byte in enumerate(_le_bytes(_AID, 4)):
+            fields[f"L{71 + index}"] = byte
+        digests = {
+            "query": _digest_pair(query),
+            "body": _digest_pair(body),
+            "user_agent": _digest_user_agent(user_agent, self._rng),
+        }
+        for name, chain in _DIGEST_CHAINS.items():
+            values = _chain_values(chain, digests[name])
+            for slot, value in zip(chain[0], values, strict=True):
+                fields[slot] = value
+        return fields
 
-        参数:
-            params: 请求参数字典（非空）。
-            user_agent: User-Agent 字符串（非空）。
-
-        返回:
-            44 字符的 a_bogus 签名字符串。
-
-        异常:
-            SignError: 输入为空或类型无效，或算法计算失败。
-        """
+    def get_value(
+        self,
+        query: str,
+        user_agent: str,
+        *,
+        body: str = "",
+        content_type: str = "",
+        now_ms: int | None = None,
+    ) -> str:
+        """计算 a_bogus 值。"""
+        if not user_agent or not isinstance(user_agent, str):
+            raise SignError("User-Agent 不能为空", algorithm="abogus")
+        if "multipart/form-data" in content_type.lower():
+            body = ""
+        clock = now_ms if now_ms is not None else self._timestamp_ms
+        if clock is None:
+            clock = int(time.time() * 1000)
+        if clock < _FORTNIGHT_EPOCH_MS:
+            raise SignError("A_Bogus 时间戳早于算法纪元", algorithm="abogus")
         try:
-            if not params or not isinstance(params, dict):
-                raise SignError("参数字典不能为空", algorithm="abogus")
-            if not user_agent or not isinstance(user_agent, str):
-                raise SignError("User-Agent 不能为空", algorithm="abogus")
-
-            # 序列化参数
-            params_str = _serialize_params(params)
-
-            # 获取时间戳（毫秒）
-            ts = self._timestamp_ms if self._timestamp_ms is not None else int(time.time() * 1000)
-
-            # 步骤 1: 生成 4 字节时间戳前缀
-            prefix = _build_timestamp_prefix(ts)
-
-            # 步骤 2: 构建 S-Box
-            sbox = _build_sbox()
-
-            # 步骤 3: 构建 29 字节输入数据
-            lm_in = _build_lm_in(params_str, user_agent, ts)
-
-            # 步骤 4: RC4-like 加密
-            encrypted = _rc4_like_encrypt(sbox, lm_in)
-
-            # 步骤 5: 拼接 4 + 29 = 33 字节
-            garbled = prefix + encrypted
-
-            # 步骤 6: Base64 变体编码 → 44 字符
-            return _abogus_base64_encode(garbled)
+            fields = self._build_fields(query, body, user_agent, clock)
+            version = _mask_pair(_SDK_VERSION[:2], self._rng) + _mask_pair(
+                _SDK_VERSION[2:],
+                self._rng,
+                low=_probe_byte(self._rng),
+                high=_tripwire_byte(self._rng),
+            )
+            checksum = 0
+            for byte in version:
+                checksum ^= byte
+            for name in _FIELD_ORDER:
+                checksum ^= fields[name]
+            payload = bytes(fields[name] for name in _FIELD_ORDER)
+            payload += _js_bytes(self._browser_info)
+            payload += _js_bytes(f"{(clock + 3) & 0xFF},")
+            payload += bytes((checksum,))
+            header = bytes(
+                _mask_pair(
+                    _HEADER_MAGIC,
+                    self._rng,
+                    high=_header_noise(user_agent, self._rng),
+                )
+            )
+            frame = _expand_noise(payload, self._rng)
+            sealed = _sdk_rc4(bytes((_PAYLOAD_KEY,)), bytes(version) + frame)
+            return _b64encode(header + sealed, ALPHABET_S4)
         except SignError:
             raise
-        except Exception as e:
-            raise SignError(f"A_Bogus 签名计算失败: {e}", algorithm="abogus") from e
+        except Exception as exc:
+            raise SignError(f"A_Bogus 签名计算失败: {exc}", algorithm="abogus") from exc
+
+    def sign(
+        self,
+        params: dict,
+        user_agent: str,
+        *,
+        body: str = "",
+        content_type: str = "",
+    ) -> str:
+        """兼容旧接口：由参数字典序列化查询串并生成 a_bogus。"""
+        if not params or not isinstance(params, dict):
+            raise SignError("参数字典不能为空", algorithm="abogus")
+        query = urllib.parse.urlencode(params)
+        return self.get_value(
+            query,
+            user_agent,
+            body=body,
+            content_type=content_type,
+        )
+
+
+__all__ = [
+    "ABogusSigner",
+    "ALPHABET_S3",
+    "ALPHABET_S4",
+    "DEFAULT_BROWSER_INFO",
+    "browser_info_for_screen",
+]

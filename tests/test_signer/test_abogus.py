@@ -1,140 +1,223 @@
-"""A_Bogus 签名算法单元测试。
-
-测试内容：
-    - 已知输入/输出对验证
-    - 确定性验证（同输入同输出）
-    - 空字典/空 UA 抛出 SignError
-    - 多参数组合
-"""
+"""A-Bogus 签名实现测试：平台浏览器向量校验 + 结构自检 + 异常边界。"""
 
 from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
 
 import pytest
 
 from crawlers.exceptions import SignError
-from crawlers.signer.abogus import ABogusSigner
+from crawlers.signer.abogus import (
+    ALPHABET_S3,
+    ALPHABET_S4,
+    DEFAULT_BROWSER_INFO,
+    ABogusSigner,
+)
 
 pytestmark = pytest.mark.signer
 
+_FIXTURE = Path(__file__).resolve().parents[1] / "data" / "abogus_browser_vectors.json"
+_SAMPLES = json.loads(_FIXTURE.read_text(encoding="utf-8"))["samples"]
 
-class TestABogusKnownVectors:
-    """已知输入/输出对验证。"""
-
-    @pytest.mark.parametrize("case_index", range(5))
-    def test_known_vector(self, known_vectors: dict, case_index: int) -> None:
-        """验证已知输入/输出对。"""
-        case = known_vectors["abogus"][case_index]
-        signer = ABogusSigner(timestamp_ms=case["timestamp_ms"])
-        result = signer.sign(case["input"]["params"], case["input"]["user_agent"])
-        assert (
-            result == case["expected"]
-        ), f"用例 '{case['description']}' 失败: 期望 {case['expected']}, 实际 {result}"
-
-    def test_known_vectors_count(self, known_vectors: dict) -> None:
-        """验证已知用例数量不少于 5 组。"""
-        assert len(known_vectors["abogus"]) >= 5
+_HEADER_MAGIC = (3, 82)
+_SDK_VERSION = (1, 0, 1, 0)
+_FORTNIGHT_EPOCH_MS = 1_721_836_800_000
+_NOISE_MASKS = (0x91, 0x42, 0x2C)
+_DATA_MASKS = (0x6E, 0xBD, 0xD3)
+_FIELD_ORDER = (
+    "L34", "L44", "L56", "L61", "L73", "L29", "L70", "L45", "L35", "L49",
+    "L38", "L66", "L51", "L68", "L28", "L48", "L64", "L47", "L30", "L71",
+    "L26", "L55", "L31", "L69", "L59", "L40", "L62", "L63", "L27", "L72",
+    "L41", "L74", "L57", "L52", "L42", "L39", "L33", "L67", "L53", "L43",
+    "L65", "L46", "L36", "L24", "L60", "L32", "L79", "L80", "L84", "L85",
+)  # fmt: skip
 
 
-class TestABogusDeterminism:
-    """确定性验证。"""
-
-    def test_same_input_same_output(
-        self, abogus_signer: ABogusSigner, default_user_agent: str
-    ) -> None:
-        """同一输入多次调用返回一致结果。"""
-        params = {"aweme_id": "123", "aid": "6383"}
-        result1 = abogus_signer.sign(params, default_user_agent)
-        result2 = abogus_signer.sign(params, default_user_agent)
-        result3 = abogus_signer.sign(params, default_user_agent)
-        assert result1 == result2 == result3
-
-    def test_different_timestamp_different_output(self, default_user_agent: str) -> None:
-        """不同时间戳产生不同输出。"""
-        params = {"aweme_id": "123", "aid": "6383"}
-        signer1 = ABogusSigner(timestamp_ms=1700000000000)
-        signer2 = ABogusSigner(timestamp_ms=1700001000000)
-        assert signer1.sign(params, default_user_agent) != signer2.sign(params, default_user_agent)
-
-    def test_different_ua_different_output(self, abogus_signer: ABogusSigner) -> None:
-        """不同 User-Agent 产生不同输出。"""
-        params = {"aweme_id": "123", "aid": "6383"}
-        ua1 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"
-        ua2 = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120.0.0.0"
-        assert abogus_signer.sign(params, ua1) != abogus_signer.sign(params, ua2)
-
-    def test_output_length_44(self, abogus_signer: ABogusSigner, default_user_agent: str) -> None:
-        """输出长度为 44 字符。"""
-        params = {"aweme_id": "123", "aid": "6383"}
-        result = abogus_signer.sign(params, default_user_agent)
-        assert len(result) == 44
-
-    def test_output_non_empty(self, abogus_signer: ABogusSigner, default_user_agent: str) -> None:
-        """输出为非空字符串。"""
-        params = {"aweme_id": "123", "aid": "6383"}
-        result = abogus_signer.sign(params, default_user_agent)
-        assert result
-        assert isinstance(result, str)
+def _decode_b64(text: str, alphabet: str) -> bytes:
+    table = {ch: idx for idx, ch in enumerate(alphabet)}
+    body = text.rstrip("=")
+    out = bytearray()
+    for offset in range(0, len(body), 4):
+        chunk = body[offset : offset + 4]
+        block = 0
+        for ch in chunk:
+            block = (block << 6) | table[ch]
+        block <<= 6 * (4 - len(chunk))
+        out.extend((block >> shift) & 0xFF for shift in (16, 8, 0)[: len(chunk) - 1])
+    return bytes(out)
 
 
-class TestABogusEmptyInput:
-    """空输入边界测试。"""
+def _rc4(key: bytes, data: bytes) -> bytes:
+    box = [255 - i for i in range(256)]
+    cursor = 0
+    for i in range(256):
+        cursor = (cursor * box[i] + cursor + key[i % len(key)]) % 256
+        box[i], box[cursor] = box[cursor], box[i]
+    out = bytearray(len(data))
+    i = j = 0
+    for pos, byte in enumerate(data):
+        i = (i + 1) % 256
+        j = (j + box[i]) % 256
+        box[i], box[j] = box[j], box[i]
+        out[pos] = byte ^ box[(box[i] + box[j]) % 256]
+    return bytes(out)
 
-    def test_empty_params_raises(
-        self, abogus_signer: ABogusSigner, default_user_agent: str
-    ) -> None:
-        """空参数字典抛出 SignError。"""
+
+def _unmask_pair(carrier: bytes) -> tuple[int, int]:
+    return (
+        (carrier[0] & 0x55) | (carrier[1] & 0xAA),
+        (carrier[2] & 0x55) | (carrier[3] & 0xAA),
+    )
+
+
+def _collapse_noise(frame: bytes) -> bytes:
+    out = bytearray()
+    for offset in range(0, len(frame), 4):
+        group = frame[offset : offset + 4]
+        if len(group) < 4:
+            out.extend(group)
+            continue
+        out.extend(
+            (group[idx] & data) | (group[3] & mask)
+            for idx, (mask, data) in enumerate(zip(_NOISE_MASKS, _DATA_MASKS, strict=True))
+        )
+    return bytes(out)
+
+
+def _js_bytes(text: str) -> bytes:
+    units = text.encode("utf-16-le")
+    out = bytearray()
+    for idx in range(0, len(units), 2):
+        code = units[idx] | (units[idx + 1] << 8)
+        if code & 0xFF00:
+            out.append(code >> 8)
+        out.append(code & 0xFF)
+    return bytes(out)
+
+
+def _decode_signature(value: str) -> dict:
+    raw = _decode_b64(value, ALPHABET_S4)
+    header = _unmask_pair(raw[:4])
+    plain = _rc4(bytes((0xD3,)), raw[4:])
+    version_block = plain[:8]
+    frame = plain[8:]
+    body = _collapse_noise(frame)
+    fields = {name: body[idx] for idx, name in enumerate(_FIELD_ORDER)}
+    checksum = body[-1]
+    checksum_calc = 0
+    for byte in version_block:
+        checksum_calc ^= byte
+    for name in _FIELD_ORDER:
+        checksum_calc ^= fields[name]
+    info_len = fields["L79"] | (fields["L80"] << 8)
+    tail_len = fields["L84"] | (fields["L85"] << 8)
+    geometry_start = len(_FIELD_ORDER)
+    geometry = body[geometry_start : geometry_start + info_len].decode("utf-8", "replace")
+    tail_start = geometry_start + info_len
+    tail = body[tail_start : tail_start + tail_len]
+    return {
+        "header": header,
+        "fields": fields,
+        "checksum_ok": checksum == checksum_calc,
+        "geometry": geometry,
+        "tail": tail,
+    }
+
+
+@pytest.mark.parametrize("index", range(len(_SAMPLES)))
+def test_browser_vector_decodes_with_same_fields(index: int) -> None:
+    """平台 bdms.js 真实样本可还原出一致结构，而非仅自洽。"""
+    sample = _SAMPLES[index]
+    decoded = _decode_signature(sample["a_bogus"])
+    assert decoded["header"] == _HEADER_MAGIC
+    assert decoded["checksum_ok"] is True
+    assert decoded["geometry"] == sample["browser_info"]
+    assert decoded["fields"]["L67"] == 0x61 and decoded["fields"]["L68"] == 0x18
+    assert decoded["fields"]["L69"] == 0 and decoded["fields"]["L70"] == 0
+    assert decoded["fields"]["L71"] == 0xEF and decoded["fields"]["L72"] == 0x18
+    assert decoded["fields"]["L73"] == 0 and decoded["fields"]["L74"] == 0
+
+    now_ms = int.from_bytes(bytes(decoded["fields"][f"L{29 + i}"] for i in range(6)), "little")
+    ours = ABogusSigner(
+        timestamp_ms=now_ms,
+        rng=random.Random(index),
+        browser_info=sample["browser_info"],
+    ).get_value(sample["query"], sample["user_agent"], body=sample["body"])
+    ours_decoded = _decode_signature(ours)
+    assert ours_decoded["checksum_ok"] is True
+    assert ours_decoded["fields"] == decoded["fields"]
+    assert ours_decoded["geometry"] == decoded["geometry"]
+    assert ours_decoded["tail"] == decoded["tail"]
+
+
+def test_same_seed_and_clock_reproduces_byte_for_byte() -> None:
+    """同一随机种子 + 时钟：输出逐字节一致，便于测试与排障。"""
+    signer_a = ABogusSigner(timestamp_ms=1789010742989, rng=random.Random(7))
+    signer_b = ABogusSigner(timestamp_ms=1789010742989, rng=random.Random(7))
+    value_a = signer_a.get_value("aid=6383&aweme_id=123", "Mozilla/5.0 Chrome/130.0.0.0")
+    value_b = signer_b.get_value("aid=6383&aweme_id=123", "Mozilla/5.0 Chrome/130.0.0.0")
+    assert value_a == value_b
+    assert set(value_a) <= set(ALPHABET_S4 + "=")
+    decoded = _decode_signature(value_a)
+    assert decoded["checksum_ok"] is True
+    assert decoded["geometry"] == DEFAULT_BROWSER_INFO
+    now_ms = int.from_bytes(bytes(decoded["fields"][f"L{29 + i}"] for i in range(6)), "little")
+    assert now_ms == 1789010742989
+
+
+def test_different_noise_changes_bytes_not_fields() -> None:
+    """随机噪声只改变密文，不改变可恢复字段。"""
+    first = _decode_signature(
+        ABogusSigner(timestamp_ms=1789010742989, rng=random.Random(1)).get_value(
+            "aid=6383", "Mozilla/5.0 Chrome/130.0.0.0"
+        )
+    )
+    second = _decode_signature(
+        ABogusSigner(timestamp_ms=1789010742989, rng=random.Random(2)).get_value(
+            "aid=6383", "Mozilla/5.0 Chrome/130.0.0.0"
+        )
+    )
+    assert first["fields"] == second["fields"]
+    assert first["geometry"] == second["geometry"]
+
+
+def test_content_type_multipart_blanks_body() -> None:
+    signer = ABogusSigner(timestamp_ms=1789010742989, rng=random.Random(3))
+    first = signer.get_value(
+        "aid=6383",
+        "Mozilla/5.0 Chrome/130.0.0.0",
+        body="x=1",
+        content_type="multipart/form-data; boundary=x",
+    )
+    second = ABogusSigner(timestamp_ms=1789010742989, rng=random.Random(3)).get_value(
+        "aid=6383", "Mozilla/5.0 Chrome/130.0.0.0", body="", content_type="text/plain"
+    )
+    assert first == second
+
+
+class TestABogusErrors:
+    def test_empty_params_raises(self) -> None:
         with pytest.raises(SignError) as exc_info:
-            abogus_signer.sign({}, default_user_agent)
+            ABogusSigner().sign({}, "Mozilla/5.0")
         assert exc_info.value.algorithm == "abogus"
 
-    def test_empty_ua_raises(self, abogus_signer: ABogusSigner) -> None:
-        """空 User-Agent 抛出 SignError。"""
-        params = {"aweme_id": "123", "aid": "6383"}
+    def test_empty_ua_raises(self) -> None:
         with pytest.raises(SignError) as exc_info:
-            abogus_signer.sign(params, "")
+            ABogusSigner().sign({"aid": "6383"}, "")
         assert exc_info.value.algorithm == "abogus"
 
-    def test_none_params_raises(self, abogus_signer: ABogusSigner, default_user_agent: str) -> None:
-        """None 参数字典抛出 SignError。"""
-        with pytest.raises(SignError) as exc_info:
-            abogus_signer.sign(None, default_user_agent)  # type: ignore[arg-type]
-        assert exc_info.value.algorithm == "abogus"
+    def test_clock_before_epoch_raises(self) -> None:
+        with pytest.raises(SignError):
+            ABogusSigner(timestamp_ms=1).get_value("aid=6383", "Mozilla/5.0")
 
-    def test_none_ua_raises(self, abogus_signer: ABogusSigner) -> None:
-        """None User-Agent 抛出 SignError。"""
-        params = {"aweme_id": "123", "aid": "6383"}
-        with pytest.raises(SignError) as exc_info:
-            abogus_signer.sign(params, None)  # type: ignore[arg-type]
-        assert exc_info.value.algorithm == "abogus"
+    def test_none_params_raises(self) -> None:
+        with pytest.raises(SignError):
+            ABogusSigner().sign(None, "Mozilla/5.0")  # type: ignore[arg-type]
 
 
-class TestABogusEdgeCases:
-    """边界情况测试。"""
-
-    def test_minimal_params(self, abogus_signer: ABogusSigner, default_user_agent: str) -> None:
-        """仅含固定参数的最小请求。"""
-        params = {"aid": "6383", "device_platform": "webapp"}
-        result = abogus_signer.sign(params, default_user_agent)
-        assert len(result) == 44
-
-    def test_many_params(self, abogus_signer: ABogusSigner, default_user_agent: str) -> None:
-        """含大量动态参数的完整请求。"""
-        params = {f"param_{i}": f"value_{i}" for i in range(50)}
-        params["aweme_id"] = "123"
-        params["aid"] = "6383"
-        result = abogus_signer.sign(params, default_user_agent)
-        assert len(result) == 44
-
-    def test_special_chars_in_params(
-        self, abogus_signer: ABogusSigner, default_user_agent: str
-    ) -> None:
-        """参数值含特殊字符（中文、emoji）。"""
-        params = {"aweme_id": "123", "aid": "6383", "keyword": "测试🎉"}
-        result = abogus_signer.sign(params, default_user_agent)
-        assert len(result) == 44
-
-    def test_single_param(self, abogus_signer: ABogusSigner, default_user_agent: str) -> None:
-        """仅含单个参数。"""
-        params = {"aweme_id": "999"}
-        result = abogus_signer.sign(params, default_user_agent)
-        assert len(result) == 44
+def test_alphabet_sizes() -> None:
+    assert len(ALPHABET_S3) == 64
+    assert len(ALPHABET_S4) == 64
+    assert set(ALPHABET_S3) != set(ALPHABET_S4)

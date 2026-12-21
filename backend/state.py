@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from crawlers.bilibili.bili_user_crawler import BiliUserCrawler
     from crawlers.bilibili.bili_video_parser import BiliVideoParser
     from crawlers.cookie_tester import CookieTester
+    from crawlers.douyin.mix_crawler import MixCrawler
     from crawlers.http_client import HttpClient
     from crawlers.signer import Signer
     from crawlers.url_parser import URLParser
@@ -52,6 +53,7 @@ class AppContext:
         self.url_parser: URLParser | None = None
         self.video_parser: VideoParser | None = None
         self.user_home_crawler: UserHomeCrawler | None = None
+        self.mix_crawler: MixCrawler | None = None
         self.cookie_tester: CookieTester | None = None
         # v0.4.0：B 站组件
         self.bili_signer: BiliSigner | None = None

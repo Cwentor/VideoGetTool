@@ -6,3 +6,5 @@ httpx[http2]==0.28.1
 curl_cffi==0.16.2
 # WebP 解码（动画 WebP 帧提取，FFmpeg 原生解码器不支持动画）
 Pillow==12.3.0
+# 浏览器签名回退：通过本机 Edge/Chrome 的最小 CDP WebSocket 连接生成签名参数
+websockets==17.4

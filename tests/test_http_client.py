@@ -652,13 +652,13 @@ class TestHttpGet:
         assert stub_signer.call_count == 1
         assert stub_signer.last_url == _TEST_URL
         assert stub_signer.last_params == {"aweme_id": "123"}
-        # 验证签名参数出现在传给 AsyncSession.get 的 params 中
+        # 签名参数与业务参数出现在传给 AsyncSession.get 的完整 URL 查询串中
         call = transport.get.await_args
         assert call is not None
-        params = call.kwargs["params"]
-        assert "X-Bogus" in params
-        assert "a_bogus" in params
-        assert "msToken" in params
+        sent_url = call.args[0]
+        assert "aweme_id=123" in sent_url
+        assert "a_bogus" in sent_url
+        assert "msToken" in sent_url
 
     async def test_get_injects_cookie_from_pool(
         self,

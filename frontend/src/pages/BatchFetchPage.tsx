@@ -53,12 +53,13 @@ export default function BatchFetchPage() {
     const urls = extractLinks(links);
     if (urls.length === 0) return;
     setSelected(new Set());
+    const beforeCount = useParseStore.getState().batchResults.length;
     await parseUrls(urls);
     const state = useParseStore.getState();
     // 整批 API 异常（batchError 非空）：保留输入，不清空
     if (state.batchError) return;
-    // 本次新增的结果是 batchResults 末尾 urls.length 条
-    const added = state.batchResults.slice(state.batchResults.length - urls.length);
+    // 本次新增结果可能多于输入条数（合集会展开为多条作品）
+    const added = state.batchResults.slice(beforeCount);
     const failedCount = added.filter((item) => item.error).length;
     if (failedCount > 0) {
       // 有失败项：保留输入，提示可重试
@@ -230,7 +231,7 @@ export default function BatchFetchPage() {
     <>
       <div className="p-4 pb-2">
         <HeroTextarea
-          placeholder="在此粘贴抖音链接，每行一个&#10;支持视频链接、图文链接、用户主页链接"
+          placeholder="在此粘贴抖音链接、分享文案或作品 ID，每行一个&#10;支持视频、图文、合集、直播回放、精选页、用户主页"
           value={links}
           onChange={(e) => setLinks(e.target.value)}
         />
@@ -332,7 +333,9 @@ export default function BatchFetchPage() {
         {/* Results（下浮瀑布流渐入） */}
         {parsed.length > 0 && (
           <div className="flex-1 flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-16 py-2 border-b border-border-light">
+            {/* 左侧留白与 SubscriptionPanel 一致（AppShell pl-16 + pl-24 = 160px），
+                避开悬浮 Dock 的展开图标与感应圈，避免遮挡全选/作品复选框 */}
+            <div className="flex items-center justify-between pl-24 pr-16 py-2 border-b border-border-light">
               <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
                 <input
                   type="checkbox"
@@ -346,7 +349,7 @@ export default function BatchFetchPage() {
                 已选 {selected.size} / 共 {parsed.length} 项
               </span>
             </div>
-            <div className="flex-1 overflow-y-auto px-4 py-2">
+            <div className="flex-1 overflow-y-auto pl-24 pr-4 py-2">
               {parsed.map((item, i) => {
               const isImageSet = !item.error && item.type === "image_set";
               const isExpanded = expanded.has(i);

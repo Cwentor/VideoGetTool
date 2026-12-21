@@ -96,12 +96,7 @@ class CookieTester:
         返回:
             含 keyword/count/offset 与所有固定参数的字典。
         """
-        return {
-            "keyword": api_spec.COOKIE_TEST_SEARCH_KEYWORD,
-            "count": str(api_spec.COOKIE_TEST_SEARCH_COUNT),
-            "offset": str(api_spec.COOKIE_TEST_SEARCH_OFFSET),
-            **api_spec.COMMON_FIXED_PARAMS,
-        }
+        return api_spec.build_cookie_test_params()
 
     @staticmethod
     def _extract_user_nickname(payload: dict) -> str | None:

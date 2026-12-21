@@ -69,6 +69,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # 4. 爬虫层组件
     from crawlers.cookie_tester import CookieTester
+    from crawlers.douyin.mix_crawler import MixCrawler
     from crawlers.http_client import HttpClient
     from crawlers.signer import Signer
     from crawlers.url_parser import URLParser
@@ -80,6 +81,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     ctx.url_parser = URLParser(ctx.http_client)
     ctx.video_parser = VideoParser(ctx.http_client, ctx.signer)
     ctx.user_home_crawler = UserHomeCrawler(ctx.http_client, ctx.signer)
+    ctx.mix_crawler = MixCrawler(ctx.http_client, ctx.signer)
     ctx.cookie_tester = CookieTester(ctx.http_client, ctx.signer)
 
     # 4.2. 订阅模式扫描器（v0.4.1）
@@ -287,7 +289,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if ctx.subscription_scanner is not None:
         await ctx.subscription_scanner.stop()
     await ctx.scheduler.stop()
-    # 释放 B 站 HTTP 客户端连接池（v0.4.0）
+    # 释放 HTTP 客户端连接池（B 站 + 抖音）
+    if ctx.http_client is not None:
+        with contextlib.suppress(Exception):
+            await ctx.http_client.close()
     if ctx.bili_http_client is not None:
         with contextlib.suppress(Exception):
             await ctx.bili_http_client.close()

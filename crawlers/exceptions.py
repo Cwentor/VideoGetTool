@@ -164,6 +164,57 @@ class NetworkError(CrawlerError):
     pass
 
 
+class InvalidAwemeIdError(InvalidURLFormatError):
+    """作品/合集 ID 无法通过本地校验。
+
+    触发场景:
+        - 裸数字输入、URL 路径或查询参数中的 aweme_id / mix_id 不符合
+          Snowflake 编码范围（位数、数值范围或内嵌时间不在合理区间）。
+
+    上层行为:
+        在发起上游请求前直接拒绝，避免无效请求消耗 Cookie 配额。
+    """
+
+    pass
+
+
+class MixNotFoundError(CrawlerError):
+    """合集不存在、不可见或解析失败。
+
+    触发场景:
+        - 合集接口返回 ``status_code != 0`` 或响应结构不符合预期。
+
+    用户提示:
+        "该合集不存在或不可见，无法解析"
+    """
+
+    pass
+
+
+class SignatureRejectedError(CrawlerError):
+    """请求签名被平台拒绝（缺 uifid / 签名无效或已过期）。
+
+    触发场景:
+        - HTTP 403 响应体包含 ``uifid not found`` / ``signature not found``
+          等签名拒绝特征；
+        - 受签名保护的 JSON 接口返回 HTTP 200 空响应体。
+
+    该异常归因于签名层而非 Cookie 身份，不累计 Cookie 失败次数；
+    HttpClient 可据此触发一次浏览器签名回退。
+    """
+
+    pass
+
+
+class CircuitOpenError(NetworkError):
+    """端点连续失败触发熔断，冷却期内暂停请求。
+
+    继承 NetworkError，前端沿用“稍后重试”提示语义。
+    """
+
+    pass
+
+
 class SignError(CrawlerError):
     """签名生成失败。
 

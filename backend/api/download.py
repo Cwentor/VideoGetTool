@@ -5,15 +5,18 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import os
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 
-from app.models import Task, TaskItem, TaskItemStatus, TaskStatus, now_iso
+from app.models import Metadata, Task, TaskItem, TaskItemStatus, TaskStatus, now_iso
 from backend.state import ctx
 
 router = APIRouter()
@@ -133,6 +136,66 @@ class TaskItemResponse(BaseModel):
 # === 内部辅助 ===
 
 
+def _create_metadata_record(
+    task_item_id: int,
+    aweme_id: str | None,
+    raw_payload: dict | None,
+    *,
+    video_info=None,
+    item_data: dict | None = None,
+) -> None:
+    """入队时落一条作品元数据（供元数据文件与导出接口使用）。"""
+    metadata_repo = getattr(ctx, "metadata_repo", None)
+    if metadata_repo is None:
+        return
+    data = item_data or {}
+    try:
+        info = video_info
+        if info is None and isinstance(raw_payload, dict):
+            from crawlers.douyin.parser import parse_aweme_detail
+
+            detail = (
+                raw_payload.get("aweme_detail")
+                if isinstance(raw_payload.get("aweme_detail"), dict)
+                else raw_payload
+            )
+            try:
+                info = parse_aweme_detail(detail)
+            except Exception:
+                info = None
+        if info is not None:
+            metadata = Metadata(
+                id=None,
+                task_item_id=task_item_id,
+                aweme_id=info.aweme_id or aweme_id,
+                title=info.title,
+                desc=info.title,
+                author=info.author,
+                author_uid=info.author_sec_id,
+                publish_time=info.publish_time,
+                like_count=info.like_count,
+                comment_count=info.comment_count,
+                share_count=info.share_count,
+                collect_count=info.collect_count,
+                tags=json.dumps(info.tags, ensure_ascii=False),
+                raw_json=json.dumps(info.raw_json, ensure_ascii=False),
+            )
+        else:
+            metadata = Metadata(
+                id=None,
+                task_item_id=task_item_id,
+                aweme_id=aweme_id,
+                title=data.get("title"),
+                desc=data.get("title"),
+                author=data.get("author"),
+                author_uid=data.get("author_sec_id"),
+                raw_json=json.dumps(raw_payload, ensure_ascii=False) if raw_payload else None,
+            )
+        metadata_repo.create(metadata)
+    except Exception:
+        logger.exception("创建作品元数据失败 task_item_id=%s", task_item_id)
+
+
 async def enqueue_download_items(
     source_type: str,
     source_url: str | None,
@@ -195,27 +258,68 @@ async def enqueue_download_items(
             item_type = item_data.get("type", "video")
             aweme_id = item_data.get("aweme_id")
             media_url = item_data.get("no_watermark_url") or ""
+            watermark_url = item_data.get("watermark_url") or ""
+            fallback_url = ""
+            if media_url and watermark_url and watermark_url != media_url:
+                fallback_url = watermark_url
+            elif not media_url and watermark_url:
+                media_url = watermark_url
             image_urls = item_data.get("image_urls") or []
             item_video_urls = item_data.get("item_video_urls") or []
             item_types = item_data.get("item_types") or []
+            title = item_data.get("title")
+            author = item_data.get("author")
+            author_sec_id = item_data.get("author_sec_id")
+            duration = item_data.get("duration")
+            cover_url = item_data.get("cover_url")
+            image_count = item_data.get("image_count")
 
-            # 前端未提供真实媒体地址时，用 aweme_id 二次解析 detail 接口获取
-            if not (media_url or image_urls) and aweme_id and ctx.video_parser is not None:
+            raw_payload = item_data.get("raw_json")
+            if isinstance(raw_payload, str):
+                try:
+                    raw_payload = json.loads(raw_payload)
+                except ValueError:
+                    raw_payload = None
+            if not isinstance(raw_payload, dict):
+                raw_payload = None
+
+            video_info = None
+            # 缺少媒体直链或 raw JSON 时用 aweme_id 二次解析详情
+            if (
+                aweme_id
+                and (not (media_url or image_urls) or raw_payload is None)
+                and ctx.video_parser is not None
+            ):
                 try:
                     video_info = await ctx.video_parser.parse_video(aweme_id, cookie)
-                    if item_type == "image_set" and video_info.image_urls:
+                except Exception:
+                    video_info = None
+            if video_info is not None:
+                title = title or video_info.title
+                author = author or video_info.author
+                author_sec_id = author_sec_id or video_info.author_sec_id
+                duration = duration or video_info.duration
+                cover_url = cover_url or video_info.cover_url
+                raw_payload = video_info.raw_json
+                if item_type == "image_set":
+                    if not image_urls and video_info.image_urls:
                         image_urls = video_info.image_urls
                         item_video_urls = video_info.item_video_urls
                         item_types = video_info.item_types
-                    elif video_info.no_watermark_url:
-                        media_url = video_info.no_watermark_url
-                except Exception:
-                    # 解析失败时回退到原始 URL，交由下载器/用户界面反馈
-                    pass
+                else:
+                    if not media_url:
+                        media_url = video_info.primary_url or ""
+                    if video_info.no_watermark_url and video_info.watermark_url:
+                        fallback_url = (
+                            video_info.watermark_url
+                            if video_info.watermark_url != video_info.no_watermark_url
+                            else ""
+                        )
+            if item_type == "image_set":
+                fallback_url = ""
 
             # 图集：优先使用逐项视频直链（有视频的项下载视频，其余退枝到图片）
             if item_type == "image_set":
-                # 仅在有视频直链的项上使用视频 URL，其余保留图片 URL
                 if item_video_urls and len(item_video_urls) == len(image_urls):
                     download_urls = [
                         v if v else i for v, i in zip(item_video_urls, image_urls, strict=True)
@@ -233,20 +337,21 @@ async def enqueue_download_items(
                 download_url = "\n".join(
                     _validate_download_url(u) for u in download_url.split("\n") if u
                 )
+            fallback_url = _validate_download_url(fallback_url)
 
             task_item = TaskItem(
                 id=None,
                 task_id=task_id,
                 aweme_id=aweme_id,
                 url=download_url,
-                title=item_data.get("title"),
-                author=item_data.get("author"),
+                title=title,
+                author=author,
+                author_sec_id=author_sec_id,
                 type=item_type,
-                cover_url=item_data.get("cover_url"),
+                duration=duration,
+                cover_url=cover_url,
                 image_count=(
-                    len(image_urls)
-                    if item_type == "image_set" and image_urls
-                    else item_data.get("image_count")
+                    len(image_urls) if item_type == "image_set" and image_urls else image_count
                 ),
                 item_types=(
                     json.dumps(item_types, ensure_ascii=False)
@@ -254,15 +359,22 @@ async def enqueue_download_items(
                     else ""
                 ),
                 status=TaskItemStatus.PENDING.value,
-                # v0.4.0：B 站 DASH 字段透传
                 bvid=item_data.get("bvid"),
                 cid=item_data.get("cid"),
                 page=item_data.get("page") or 0,
                 audio_url=_validate_download_url(item_data.get("audio_url")),
                 dash_merged="",
+                fallback_url=fallback_url,
             )
             item_id = ctx.task_item_repo.create(task_item)
             task_item.id = item_id
+            _create_metadata_record(
+                item_id,
+                aweme_id,
+                raw_payload,
+                video_info=video_info,
+                item_data=item_data,
+            )
             task_items.append(task_item)
 
         # 更新任务总数
@@ -345,7 +457,7 @@ def _remove_item_outputs(item: TaskItem, task_repo) -> None:
         item: 待删除的任务项。
         task_repo: Task 仓库（用于取任务 download_dir）。
     """
-    if not item.local_path:
+    if not item.local_path and not item.output_dir:
         return
     try:
         from downloader.cleanup import safe_remove_output
@@ -356,7 +468,15 @@ def _remove_item_outputs(item: TaskItem, task_repo) -> None:
         if not base_dir:
             logger.warning("任务项 %s 无 download_dir，跳过产物清理", item.id)
             return
-        safe_remove_output(item.local_path, base_dir)
+        output_dir = (item.output_dir or "").strip()
+        if (
+            output_dir
+            and _resolve_dir(output_dir) != _resolve_dir(base_dir)
+            and safe_remove_output(output_dir, base_dir)
+        ):
+            return
+        if item.local_path:
+            safe_remove_output(item.local_path, base_dir)
     except Exception:  # 清理失败绝不阻断数据库删除
         logger.exception("任务项 %s 产物清理异常（忽略）", item.id)
 
@@ -524,6 +644,81 @@ async def clear_completed():
             ctx.task_repo.delete(task_id)
 
     return {"message": f"已清除 {len(completed_items)} 个已完成任务项"}
+
+
+def _metadata_to_export_dict(metadata: Metadata) -> dict:
+    tags: list[str] = []
+    if metadata.tags:
+        try:
+            parsed = json.loads(metadata.tags)
+            if isinstance(parsed, list):
+                tags = [str(tag) for tag in parsed]
+        except (ValueError, TypeError):
+            tags = []
+    return {
+        "task_item_id": metadata.task_item_id,
+        "aweme_id": metadata.aweme_id or "",
+        "title": metadata.title or "",
+        "desc": metadata.desc or "",
+        "author": metadata.author or "",
+        "author_uid": metadata.author_uid or "",
+        "publish_time": metadata.publish_time or "",
+        "like_count": metadata.like_count or 0,
+        "comment_count": metadata.comment_count or 0,
+        "share_count": metadata.share_count or 0,
+        "collect_count": metadata.collect_count or 0,
+        "tags": tags,
+    }
+
+
+@router.get("/export")
+async def export_metadata(format: str = "json", task_id: int | None = None):
+    """导出作品元数据（JSON 或 CSV），可按任务 ID 过滤。"""
+    if ctx.metadata_repo is None:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    export_format = (format or "json").strip().lower()
+    if export_format not in ("json", "csv"):
+        raise HTTPException(status_code=400, detail="format 仅支持 json 或 csv")
+    if task_id is not None:
+        if ctx.task_repo is None or ctx.task_repo.get(task_id) is None:
+            raise HTTPException(status_code=404, detail=f"任务 {task_id} 不存在")
+        records = ctx.metadata_repo.list_by_task(task_id)
+    else:
+        records = ctx.metadata_repo.list_all()
+    rows = [_metadata_to_export_dict(record) for record in records]
+    if export_format == "json":
+        payload = json.dumps(rows, ensure_ascii=False, indent=2)
+        return Response(
+            content=payload,
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="metadata.json"'},
+        )
+    buffer = io.StringIO()
+    fieldnames = [
+        "task_item_id",
+        "aweme_id",
+        "title",
+        "desc",
+        "author",
+        "author_uid",
+        "publish_time",
+        "like_count",
+        "comment_count",
+        "share_count",
+        "collect_count",
+        "tags",
+    ]
+    writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        csv_row = dict(row)
+        csv_row["tags"] = ";".join(row["tags"])
+        writer.writerow(csv_row)
+    return Response(
+        content="\ufeff" + buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="metadata.csv"'},
+    )
 
 
 @router.post("/verify")

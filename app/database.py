@@ -21,7 +21,8 @@ from app.models import now_iso
 
 # === Schema 版本 ===
 # v5（v0.4.1）：新增 subscriptions / subscription_items 两张订阅模式表
-SCHEMA_VERSION: int = 5
+# v6（v0.5.0）：task_items 新增 fallback_url / output_dir 列
+SCHEMA_VERSION: int = 6
 
 # === 建表 SQL（与设计文档 4.1 节完全一致）===
 CREATE_TASKS_SQL = """
@@ -64,6 +65,8 @@ CREATE TABLE IF NOT EXISTS task_items (
     page            INTEGER DEFAULT 0,
     audio_url       TEXT DEFAULT '',
     dash_merged     TEXT DEFAULT '',
+    fallback_url    TEXT DEFAULT '',
+    output_dir      TEXT DEFAULT '',
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 )
@@ -297,6 +300,19 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS[5] = _migrate_v4_to_v5
+
+
+def _migrate_v5_to_v6(conn: sqlite3.Connection) -> None:
+    """v5 → v6：task_items 新增干净流回退与单作品输出目录列。"""
+    for col, col_type in (
+        ("fallback_url", "TEXT DEFAULT ''"),
+        ("output_dir", "TEXT DEFAULT ''"),
+    ):
+        if not _column_exists(conn, "task_items", col):
+            conn.execute(f"ALTER TABLE task_items ADD COLUMN {col} {col_type}")
+
+
+MIGRATIONS[6] = _migrate_v5_to_v6
 
 
 def get_connection(db_path: Path | str | None = None) -> sqlite3.Connection:

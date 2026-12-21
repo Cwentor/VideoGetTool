@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import math
 import os
@@ -36,8 +37,13 @@ from urllib.parse import urlparse
 import httpx
 
 from app.logger import get_logger
-from app.models import TaskItem, now_iso
-from app.repositories import TaskItemRepository, TaskRepository
+from app.models import Metadata, TaskItem, now_iso
+from app.repositories import (
+    ConfigRepository,
+    MetadataRepository,
+    TaskItemRepository,
+    TaskRepository,
+)
 from downloader.constants import (
     ALLOWED_MEDIA_EXTENSIONS,
     LARGE_FILE_THRESHOLD,
@@ -52,6 +58,9 @@ if TYPE_CHECKING:
     from crawlers.video_parser import VideoParser
 
 logger = get_logger(__name__)
+
+# 辅助文本/元数据文件默认关闭写盘；保留实现，需要时置 True 即可恢复
+WRITE_AUXILIARY_FILES: bool = False
 
 # === 常量（设计文档 5.2 / 5.3 节）===
 
@@ -178,6 +187,8 @@ class Downloader:
         self._conn = conn
         self._item_repo = TaskItemRepository(conn)
         self._task_repo = TaskRepository(conn)
+        self._metadata_repo = MetadataRepository(conn)
+        self._config_repo = ConfigRepository(conn)
         self._video_parser = video_parser
         self._cookie_repository = cookie_repository
         self._ffmpeg_path = ffmpeg_path
@@ -212,6 +223,29 @@ class Downloader:
             raise ValueError(f"task_id={task_item.task_id} 的 download_dir 为空或 task 不存在")
         return Path(task.download_dir)
 
+    def _ensure_work_dir(self, task_item: TaskItem) -> Path:
+        """为抖音作品准备独立输出目录并持久化，重名时追加 ``(2)`` 等序号。"""
+        download_dir = self._get_download_dir(task_item)
+        base_name = self._build_base_name(task_item)
+        existing = Path(task_item.output_dir) if task_item.output_dir else None
+        if existing is not None:
+            try:
+                existing.resolve(strict=False).relative_to(download_dir.resolve(strict=False))
+                existing.mkdir(parents=True, exist_ok=True)
+                return existing
+            except (ValueError, OSError):
+                pass
+        candidate = download_dir / base_name
+        suffix = 2
+        while candidate.exists():
+            candidate = download_dir / f"{base_name} ({suffix})"
+            suffix += 1
+        candidate.mkdir(parents=True, exist_ok=True)
+        task_item.output_dir = str(candidate)
+        if task_item.id is not None:
+            self._item_repo.update_output_dir(task_item.id, str(candidate))
+        return candidate
+
     def _get_final_path(
         self,
         task_item: TaskItem,
@@ -221,24 +255,17 @@ class Downloader:
     ) -> Path:
         """推导最终文件路径。
 
-        命名规范（问题归档 #4）：采用"作者名 + 源媒体标题"截取前若干字
-        作为本地文件名。
-
-        - video / long_video: ``{download_dir}/{基础名}.{ext}``
-        - image_set: ``{download_dir}/{基础名}/{基础名}-{index}.{ext}``
-
-        Args:
-            task_item: 任务项
-            url: 下载直链（用于提取扩展名）
-            index: 图集图片序号（从 1 开始），仅 image_set 使用
-            item_subtype: 图集子项类型（'image' 静态图片 / 'video' 动图视频）
-
-        Returns:
-            最终文件路径
+        B 站沿用原有根目录布局；抖音作品使用「下载目录/作品名/」独立子目录，
+        内部文件仍按作者+标题截断命名，图集逐项追加 ``-序号``。
         """
         download_dir = self._get_download_dir(task_item)
         ext = self._extract_extension(url, task_item.type, item_subtype)
         base_name = self._build_base_name(task_item)
+        if not self._is_bilibili_item(task_item):
+            work_dir = self._ensure_work_dir(task_item)
+            if task_item.type == "image_set" and index is not None:
+                return work_dir / f"{base_name}-{index}{ext}"
+            return work_dir / f"{base_name}{ext}"
         if task_item.type == "image_set" and index is not None:
             target_dir = download_dir / base_name
             return target_dir / f"{base_name}-{index}{ext}"
@@ -262,7 +289,10 @@ class Downloader:
             return task_item.aweme_id or f"item_{task_item.id}"
         cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw)
         cleaned = cleaned.rstrip(" .").strip()
-        return cleaned[:MAX_FILENAME_BASE_LENGTH] or task_item.aweme_id or f"item_{task_item.id}"
+        # 截断后可能正好停在空格/点号上；Windows 会忽略路径末端的空格与点，
+        # 导致目录与随后打开文件的路径不一致（[Errno 2]），需再次清理
+        cleaned = cleaned[:MAX_FILENAME_BASE_LENGTH].rstrip(" .").strip()
+        return cleaned or task_item.aweme_id or f"item_{task_item.id}"
 
     def _get_part_path(self, final_path: Path) -> Path:
         """推导 .part 临时文件路径。
@@ -701,7 +731,236 @@ class Downloader:
         lock_key = str(final_path)
         lock = self._file_locks.setdefault(lock_key, asyncio.Lock())
         async with lock:
-            return await self._download_single_file(task_item, task_item.url, final_path)
+            if self._is_bilibili_item(task_item):
+                return await self._download_single_file(task_item, task_item.url, final_path)
+            return await self._download_douyin_video(task_item, final_path)
+
+    async def _download_douyin_video(
+        self,
+        task_item: TaskItem,
+        final_path: Path,
+    ) -> DownloadResult:
+        """抖音视频下载：干净流失败时尝试带水印回退与重新解析直链。"""
+        result = await self._download_single_file(
+            task_item, task_item.url, final_path, mark_status=False
+        )
+        if result.success:
+            await self._write_auxiliary_for_item(task_item, final_path.parent, final_path)
+            final_str = os.path.normpath(os.path.abspath(str(final_path)))
+            self._mark_status(task_item.id, "completed", local_path=final_str)
+            return DownloadResult(success=True, local_path=final_str)
+        if result.error and self._is_link_expired(result.error):
+            # 1) 解析阶段已有的带水印回退地址
+            fallback = task_item.fallback_url
+            if fallback and fallback != task_item.url:
+                self._get_part_path(final_path).unlink(missing_ok=True)
+                fallback_result = await self._download_single_file(
+                    task_item, fallback, final_path, mark_status=False
+                )
+                if fallback_result.success:
+                    await self._write_auxiliary_for_item(task_item, final_path.parent, final_path)
+                    final_str = os.path.normpath(os.path.abspath(str(final_path)))
+                    self._mark_status(task_item.id, "completed", local_path=final_str)
+                    self._item_repo.update_douyin_urls(task_item.id, fallback, "")
+                    return DownloadResult(success=True, local_path=final_str)
+            # 2) 重新解析作品详情换取新直链
+            refreshed = await self._reparse_video_urls(task_item)
+            if refreshed is not None:
+                new_url, new_fallback = refreshed
+                self._get_part_path(final_path).unlink(missing_ok=True)
+                retry_result = await self._download_single_file(
+                    task_item, new_url, final_path, mark_status=False
+                )
+                if not retry_result.success and new_fallback and new_fallback != new_url:
+                    self._get_part_path(final_path).unlink(missing_ok=True)
+                    retry_result = await self._download_single_file(
+                        task_item, new_fallback, final_path, mark_status=False
+                    )
+                if retry_result.success:
+                    await self._write_auxiliary_for_item(task_item, final_path.parent, final_path)
+                    final_str = os.path.normpath(os.path.abspath(str(final_path)))
+                    self._mark_status(task_item.id, "completed", local_path=final_str)
+                    return DownloadResult(success=True, local_path=final_str)
+                reason = retry_result.error or result.error or "下载失败"
+                self._mark_status(task_item.id, "failed", fail_reason=reason)
+                return DownloadResult(success=False, error=reason)
+        reason = result.error or "下载失败"
+        self._mark_status(task_item.id, "failed", fail_reason=reason)
+        return DownloadResult(success=False, error=reason)
+
+    async def _reparse_video_urls(self, task_item: TaskItem) -> tuple[str, str] | None:
+        """直链失效时重新解析作品详情，返回 (主直链, 回退直链)。"""
+        if not self._can_reparse() or not task_item.aweme_id:
+            return None
+        cookie = self._get_cookie_string()
+        if cookie is None:
+            return None
+        try:
+            info = await self._video_parser.parse_video(task_item.aweme_id, cookie)
+        except Exception as exc:
+            logger.warning("视频直链重新解析失败 task_item id=%s: %s", task_item.id, exc)
+            return None
+        primary = info.no_watermark_url or info.watermark_url
+        if not primary:
+            return None
+        fallback = (
+            info.watermark_url
+            if info.no_watermark_url and info.watermark_url != info.no_watermark_url
+            else ""
+        )
+        task_item.url = primary
+        task_item.fallback_url = fallback or ""
+        if task_item.id is not None:
+            self._item_repo.update_douyin_urls(task_item.id, primary, fallback or "")
+        return primary, fallback or ""
+
+    async def _write_auxiliary_for_item(
+        self,
+        task_item: TaskItem,
+        work_dir: Path,
+        local_path: Path | str | None = None,
+    ) -> None:
+        """保存封面与辅助输出（失败不影响主下载）。
+
+        desc.txt / raw.json / metadata.* 由模块开关 ``WRITE_AUXILIARY_FILES`` 控制，
+        当前默认关闭写盘，但实现与元数据入库逻辑保留。
+        """
+        if self._is_bilibili_item(task_item):
+            return
+        try:
+            await self._save_cover(task_item, work_dir)
+            if not WRITE_AUXILIARY_FILES:
+                return
+            metadata = (
+                self._metadata_repo.get_by_task_item(task_item.id)
+                if task_item.id is not None
+                else None
+            )
+            if metadata is None and task_item.aweme_id and self._can_reparse():
+                metadata = await self._reparse_metadata(task_item)
+            if metadata is not None:
+                desc = metadata.desc or metadata.title or task_item.title or ""
+                if desc:
+                    (work_dir / "desc.txt").write_text(desc, encoding="utf-8")
+                if metadata.raw_json:
+                    try:
+                        parsed = json.loads(metadata.raw_json)
+                        (work_dir / "raw.json").write_text(
+                            json.dumps(parsed, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                    except (ValueError, TypeError):
+                        (work_dir / "raw.json").write_text(metadata.raw_json, encoding="utf-8")
+            self._write_metadata_file(task_item, work_dir, metadata, local_path)
+        except Exception as exc:
+            logger.warning("写入作品辅助输出失败 task_item id=%s: %s", task_item.id, exc)
+
+    async def _reparse_metadata(self, task_item: TaskItem) -> Metadata | None:
+        if not self._can_reparse():
+            return None
+        cookie = self._get_cookie_string()
+        if cookie is None:
+            return None
+        try:
+            info = await self._video_parser.parse_video(task_item.aweme_id or "", cookie)
+        except Exception as exc:
+            logger.warning("补全元数据解析失败 task_item id=%s: %s", task_item.id, exc)
+            return None
+        if task_item.id is None:
+            return None
+        metadata = Metadata(
+            id=None,
+            task_item_id=task_item.id,
+            aweme_id=info.aweme_id or task_item.aweme_id,
+            title=info.title,
+            desc=info.title,
+            author=info.author,
+            author_uid=info.author_sec_id,
+            publish_time=info.publish_time,
+            like_count=info.like_count,
+            comment_count=info.comment_count,
+            share_count=info.share_count,
+            collect_count=info.collect_count,
+            tags=json.dumps(info.tags, ensure_ascii=False),
+            raw_json=json.dumps(info.raw_json, ensure_ascii=False),
+        )
+        try:
+            self._metadata_repo.create(metadata)
+        except Exception as exc:
+            logger.warning("补写元数据记录失败 task_item id=%s: %s", task_item.id, exc)
+            return None
+        return metadata
+
+    async def _save_cover(self, task_item: TaskItem, work_dir: Path) -> None:
+        cover_url = (task_item.cover_url or "").strip()
+        if not cover_url or not cover_url.lower().startswith(("http://", "https://")):
+            return
+        try:
+            response = await self._http_client.get(cover_url)
+            if response.status_code != 200:
+                return
+            content = response.content
+            if not isinstance(content, (bytes, bytearray)) or not content:
+                return
+            if len(content) > 20 * 1024 * 1024:
+                logger.warning("封面过大跳过保存 task_item id=%s", task_item.id)
+                return
+            suffix = Path(urlparse(cover_url).path).suffix.lower()
+            if suffix not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"):
+                suffix = ".jpg"
+            (work_dir / f"cover{suffix}").write_bytes(bytes(content))
+        except Exception as exc:
+            logger.warning("封面保存失败 task_item id=%s: %s", task_item.id, exc)
+
+    def _write_metadata_file(
+        self,
+        task_item: TaskItem,
+        work_dir: Path,
+        metadata: Metadata | None,
+        local_path: Path | str | None = None,
+    ) -> None:
+        tags: list[str] = []
+        if metadata and metadata.tags:
+            try:
+                parsed_tags = json.loads(metadata.tags)
+                if isinstance(parsed_tags, list):
+                    tags = [str(tag) for tag in parsed_tags]
+            except (ValueError, TypeError):
+                tags = []
+        record = {
+            "task_item_id": task_item.id,
+            "aweme_id": (metadata.aweme_id if metadata else task_item.aweme_id) or "",
+            "title": (metadata.title if metadata else task_item.title) or "",
+            "desc": (metadata.desc if metadata else task_item.title) or "",
+            "author": (metadata.author if metadata else task_item.author) or "",
+            "author_uid": (metadata.author_uid if metadata else task_item.author_sec_id) or "",
+            "publish_time": (metadata.publish_time if metadata else None) or "",
+            "like_count": metadata.like_count if metadata else 0,
+            "comment_count": metadata.comment_count if metadata else 0,
+            "share_count": metadata.share_count if metadata else 0,
+            "collect_count": metadata.collect_count if metadata else 0,
+            "tags": tags,
+            "type": task_item.type,
+            "source_url": task_item.url.split("\n")[0] if task_item.url else "",
+            "local_path": (
+                str(local_path)
+                if local_path is not None
+                else (task_item.local_path or str(work_dir))
+            ),
+        }
+        fmt = (self._config_repo.get("metadata_format") or "json").strip().lower()
+        if fmt == "csv":
+            path = work_dir / "metadata.csv"
+            with open(path, "w", encoding="utf-8-sig", newline="") as fp:
+                writer = csv.DictWriter(fp, fieldnames=list(record.keys()))
+                writer.writeheader()
+                row = dict(record)
+                row["tags"] = ";".join(tags)
+                writer.writerow(row)
+        else:
+            (work_dir / "metadata.json").write_text(
+                json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
 
     # === DASH 音视频合并（v0.4.0 B 站支持） ===
 
@@ -1071,6 +1330,9 @@ class Downloader:
                     # 下载完成 → 重命名 → 标记完成
                     final_str = self._finalize_file(part_path, final_path)
                     if mark_status:
+                        await self._write_auxiliary_for_item(
+                            task_item, final_path.parent, final_path
+                        )
                         self._mark_status(task_item.id, "completed", local_path=final_str)
                     logger.info("下载完成 task_item id=%s path=%s", task_item.id, final_str)
                     return DownloadResult(success=True, local_path=final_str)
@@ -1503,6 +1765,8 @@ class Downloader:
                 return DownloadResult(success=False, error=reason)
 
         # 全部成功
+        target_dir.mkdir(parents=True, exist_ok=True)
+        await self._write_auxiliary_for_item(task_item, target_dir, target_dir)
         local_path = os.path.normpath(os.path.abspath(str(target_dir)))
         self._mark_status(task_item.id, "completed", local_path=local_path)
         logger.info("图集下载完成 task_item id=%s path=%s", task_item.id, local_path)

@@ -125,6 +125,9 @@ class TaskItem:
     page: int = 0  # 分 P 序号（0 表示不分 P）
     audio_url: str = ""  # DASH 音频流 URL（B 站 DASH 格式）
     dash_merged: str = ""  # DASH 音频流是否已合并（'' 未合并 / '1' 已合并）
+    # v0.5.0：抖音干净流 + 带水印回退 / 单作品输出目录
+    fallback_url: str = ""
+    output_dir: str = ""
     created_at: str = ""
     updated_at: str = ""
 

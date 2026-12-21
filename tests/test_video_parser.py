@@ -208,7 +208,7 @@ class TestParseVideo:
             {"status_code": 1, "status_msg": "aweme not found"}
         )
         with pytest.raises(VideoNotFoundError, match="aweme not found"):
-            await video_parser.parse_video("9999999999999999999", "ttwid=fake")
+            await video_parser.parse_video("7000000000000000009", "ttwid=fake")
 
     async def test_parse_aweme_detail_missing(
         self, video_parser: VideoParser, mock_http_client: MagicMock
@@ -347,7 +347,7 @@ class TestExceptionPropagation:
         """HTTP 461 → CookieInvalidError 传播。"""
         mock_http_client.get.side_effect = CookieInvalidError("Cookie 失效")
         with pytest.raises(CookieInvalidError):
-            await video_parser.parse_video("1", "ttwid=fake")
+            await video_parser.parse_video("7000000000000000001", "ttwid=fake")
 
     async def test_rate_limited_raises(
         self, video_parser: VideoParser, mock_http_client: MagicMock
@@ -355,7 +355,7 @@ class TestExceptionPropagation:
         """HTTP 429 → RateLimitedError 传播。"""
         mock_http_client.get.side_effect = RateLimitedError("限流")
         with pytest.raises(RateLimitedError):
-            await video_parser.parse_video("1", "ttwid=fake")
+            await video_parser.parse_video("7000000000000000001", "ttwid=fake")
 
     async def test_verify_required_raises(
         self, video_parser: VideoParser, mock_http_client: MagicMock
@@ -363,7 +363,7 @@ class TestExceptionPropagation:
         """验证 HTML → VerifyRequiredError 传播。"""
         mock_http_client.get.side_effect = VerifyRequiredError("需验证")
         with pytest.raises(VerifyRequiredError):
-            await video_parser.parse_video("1", "ttwid=fake")
+            await video_parser.parse_video("7000000000000000001", "ttwid=fake")
 
     async def test_network_error_raises(
         self, video_parser: VideoParser, mock_http_client: MagicMock
@@ -371,7 +371,7 @@ class TestExceptionPropagation:
         """网络异常 → NetworkError 传播。"""
         mock_http_client.get.side_effect = NetworkError("连接失败")
         with pytest.raises(NetworkError):
-            await video_parser.parse_video("1", "ttwid=fake")
+            await video_parser.parse_video("7000000000000000001", "ttwid=fake")
 
 
 # ==================== 纯单元测试：时长格式化与类型判断 ====================
