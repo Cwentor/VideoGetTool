@@ -168,7 +168,7 @@
 从 [GitHub Releases](https://github.com/Cat-Drink/VideoGetTool/releases) 页面下载最新版安装包：
 
 ```text
-VideoGetTool_0.3.0_x64-setup.exe
+VideoGetTool_0.5.0_x64-setup.exe
 ```
 
 运行安装包，按向导提示完成安装即可。

@@ -1,7 +1,7 @@
 {
   "name": "video-get-tool",
   "private": true,
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
