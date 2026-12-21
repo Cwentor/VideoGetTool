@@ -53,7 +53,7 @@ export function TaskItem({ task, onPause, onResume, onRetry, onDelete }: TaskIte
     e.preventDefault();
     setMenuPos({
       x: Math.min(e.clientX, window.innerWidth - 188),
-      y: Math.min(e.clientY, window.innerHeight - 52),
+      y: Math.min(e.clientY, window.innerHeight - 140),
     });
   };
 
@@ -61,6 +61,19 @@ export function TaskItem({ task, onPause, onResume, onRetry, onDelete }: TaskIte
     setMenuPos(null);
     if (task.localPath) void openInFolder(task.localPath);
   };
+
+  const handleContextRetry = () => {
+    setMenuPos(null);
+    onRetry?.(task.id);
+  };
+
+  const handleContextDelete = () => {
+    setMenuPos(null);
+    onDelete?.(task.id);
+  };
+
+  const menuItemClass =
+    "flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover disabled:cursor-not-allowed disabled:text-text-disabled disabled:hover:bg-transparent";
   const typeBadgeVariant = task.type === "video" ? "video" : task.type === "image_set" ? "image_set" : "long_video" as const;
 
   const handleAction = () => {
@@ -167,10 +180,31 @@ export function TaskItem({ task, onPause, onResume, onRetry, onDelete }: TaskIte
               type="button"
               disabled={!canOpenFolder}
               onClick={handleOpenFolder}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover disabled:cursor-not-allowed disabled:text-text-disabled disabled:hover:bg-transparent"
+              className={menuItemClass}
             >
               <FolderOpen size={14} />
               <span>在文件夹中打开</span>
+            </button>
+            <div className="my-1 border-t border-border-light" />
+            <button
+              role="menuitem"
+              type="button"
+              disabled={!onRetry}
+              onClick={handleContextRetry}
+              className={menuItemClass}
+            >
+              <RotateCw size={14} />
+              <span>重新执行</span>
+            </button>
+            <button
+              role="menuitem"
+              type="button"
+              disabled={!onDelete}
+              onClick={handleContextDelete}
+              className={`${menuItemClass} enabled:hover:text-error`}
+            >
+              <Trash2 size={14} />
+              <span>删除任务</span>
             </button>
           </div>,
           document.body
