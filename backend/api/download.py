@@ -19,6 +19,9 @@ from pydantic import BaseModel
 from app.models import Metadata, Task, TaskItem, TaskItemStatus, TaskStatus, now_iso
 from backend.state import ctx
 
+# 元数据导出开关：关闭后接口返回 403，实现与前端调用保留
+ENABLE_METADATA_EXPORT: bool = False
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -674,6 +677,8 @@ def _metadata_to_export_dict(metadata: Metadata) -> dict:
 @router.get("/export")
 async def export_metadata(format: str = "json", task_id: int | None = None):
     """导出作品元数据（JSON 或 CSV），可按任务 ID 过滤。"""
+    if not ENABLE_METADATA_EXPORT:
+        raise HTTPException(status_code=403, detail="元数据导出功能已关闭")
     if ctx.metadata_repo is None:
         raise HTTPException(status_code=503, detail="Service not ready")
     export_format = (format or "json").strip().lower()

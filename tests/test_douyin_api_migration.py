@@ -284,6 +284,12 @@ class TestEnqueueAndMetadata:
 
 
 class TestMetadataExport:
+    @pytest.fixture(autouse=True)
+    def _enable_export(self, monkeypatch) -> None:
+        import backend.api.download as download_api
+
+        monkeypatch.setattr(download_api, "ENABLE_METADATA_EXPORT", True)
+
     def _seed(self, memory_db) -> int:
         task_id = ctx.task_repo.create(
             Task(
@@ -333,6 +339,16 @@ class TestMetadataExport:
         assert csv_resp.status_code == 200
         assert csv_resp.text.startswith("\ufefftask_item_id,aweme_id,title")
         assert "a;b" in csv_resp.text
+
+    def test_export_disabled_by_default(self, api_env, monkeypatch) -> None:
+        import backend.api.download as download_api
+
+        client, _, _ = api_env
+        monkeypatch.setattr(download_api, "ENABLE_METADATA_EXPORT", False)
+        for fmt in ("json", "csv"):
+            resp = client.get(f"/api/download/export?format={fmt}")
+            assert resp.status_code == 403
+            assert "已关闭" in resp.json()["detail"]
 
     def test_export_validation(self, api_env) -> None:
         client, _, _ = api_env

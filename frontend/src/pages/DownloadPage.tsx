@@ -10,6 +10,9 @@ import { useUiInputStore } from "../store/uiInputStore";
 import * as api from "../lib/api";
 import type { WsMessage } from "../hooks/useWebSocket";
 
+// 元数据导出按钮开关：关闭时不渲染，处理函数与 API 封装保留
+const ENABLE_METADATA_EXPORT = false;
+
 export default function DownloadPage() {
   const { downloadSearch: search, setDownloadSearch: setSearch } = useUiInputStore();
   const {
@@ -111,8 +114,12 @@ export default function DownloadPage() {
         <Button variant="ghost" size="sm" onClick={pauseAll}>全部暂停</Button>
         <Button variant="ghost" size="sm" onClick={resumeAll}>全部开始</Button>
         <Button variant="ghost" size="sm" className="text-error" onClick={clearCompleted}>清空已完成</Button>
-        <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("json")}>导出 JSON</Button>
-        <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("csv")}>导出 CSV</Button>
+        {ENABLE_METADATA_EXPORT && (
+          <>
+            <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("json")}>导出 JSON</Button>
+            <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("csv")}>导出 CSV</Button>
+          </>
+        )}
         {stats.failed > 0 && (
           <Button variant="ghost" size="sm" className="text-warning" onClick={retryAllFailed}>
             全部失败重试
