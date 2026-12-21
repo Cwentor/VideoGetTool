@@ -333,7 +333,9 @@ export default function BatchFetchPage() {
         {/* Results（下浮瀑布流渐入） */}
         {parsed.length > 0 && (
           <div className="flex-1 flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-16 py-2 border-b border-border-light">
+            {/* 左侧留白与 SubscriptionPanel 一致（AppShell pl-16 + pl-24 = 160px），
+                避开悬浮 Dock 的展开图标与感应圈，避免遮挡全选/作品复选框 */}
+            <div className="flex items-center justify-between pl-24 pr-16 py-2 border-b border-border-light">
               <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
                 <input
                   type="checkbox"
@@ -347,7 +349,7 @@ export default function BatchFetchPage() {
                 已选 {selected.size} / 共 {parsed.length} 项
               </span>
             </div>
-            <div className="flex-1 overflow-y-auto px-4 py-2">
+            <div className="flex-1 overflow-y-auto pl-24 pr-4 py-2">
               {parsed.map((item, i) => {
               const isImageSet = !item.error && item.type === "image_set";
               const isExpanded = expanded.has(i);
