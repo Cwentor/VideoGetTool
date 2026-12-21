@@ -289,7 +289,10 @@ class Downloader:
             return task_item.aweme_id or f"item_{task_item.id}"
         cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw)
         cleaned = cleaned.rstrip(" .").strip()
-        return cleaned[:MAX_FILENAME_BASE_LENGTH] or task_item.aweme_id or f"item_{task_item.id}"
+        # 截断后可能正好停在空格/点号上；Windows 会忽略路径末端的空格与点，
+        # 导致目录与随后打开文件的路径不一致（[Errno 2]），需再次清理
+        cleaned = cleaned[:MAX_FILENAME_BASE_LENGTH].rstrip(" .").strip()
+        return cleaned or task_item.aweme_id or f"item_{task_item.id}"
 
     def _get_part_path(self, final_path: Path) -> Path:
         """推导 .part 临时文件路径。

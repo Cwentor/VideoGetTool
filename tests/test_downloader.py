@@ -217,6 +217,30 @@ class TestPathDerivation:
         assert path.stem == ("作者 - " + "超长标题" * 30)[:50]
         assert len(path.stem) == 50  # 含分隔符，仍受 MAX_FILENAME_BASE_LENGTH 限制
 
+    def test_get_final_path_truncation_strips_trailing_spaces(self, tmp_path: Path) -> None:
+        """截断边界落在空格上时，目录名末尾不能再带空格（Windows 会忽略导致 ENOENT）。"""
+        title = (
+            "进游戏领取我给你准备的礼物了吗？520快乐～睡了，晚安～以及，下次见咯。"
+            "#西理  #王牌竞速 #520"
+        )
+        dl, item = _make_downloader_with_item(
+            download_dir=str(tmp_path),
+            aweme_id="aweme123",
+            item_type="image_set",
+            title=title,
+            author="王牌竞速手游",
+        )
+        path = dl._get_final_path(
+            item, "https://example.com/img.webp", index=1, item_subtype="image"
+        )
+        expected_dir = (
+            "王牌竞速手游 - 进游戏领取我给你准备的礼物了吗？520快乐～睡了，晚安～"
+            "以及，下次见咯。#西理"
+        )
+        assert path.parent.name == expected_dir
+        assert not path.parent.name.endswith((" ", "."))
+        assert path.name == f"{expected_dir}-1.webp"
+
     def test_get_final_path_image_set_uses_author_and_title(self, tmp_path: Path) -> None:
         """image_set 命名（问题归档 #4）：同名文件夹 + -{index} 后缀。"""
         dl, item = _make_downloader_with_item(
