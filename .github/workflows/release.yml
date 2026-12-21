@@ -129,5 +129,4 @@ jobs:
           prerelease: ${{ contains(steps.version.outputs.version, '-') }}
           files: |
             frontend/src-tauri/target/release/bundle/nsis/VideoGetTool_${{ steps.version.outputs.version }}_x64-setup.exe
-            frontend/src-tauri/binaries/backend-sidecar-x86_64-pc-windows-msvc.exe
           generate_release_notes: true
