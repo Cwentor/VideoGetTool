@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import type { MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { Play, Pause, RotateCw, FolderOpen, RefreshCw, Trash2 } from "lucide-react";
 import { openInFolder } from "../../lib/tauri";
 import { proxyImageUrl } from "../../lib/api";
@@ -25,6 +28,39 @@ const statusConfig = {
 export function TaskItem({ task, onPause, onResume, onRetry, onDelete }: TaskItemProps) {
   const config = statusConfig[task.status];
   const isFailed = task.status === "failed";
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const canOpenFolder = task.status === "completed" && Boolean(task.localPath);
+
+  useEffect(() => {
+    if (!menuPos) return;
+    const close = () => setMenuPos(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuPos]);
+
+  const handleContextMenu = (e: MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setMenuPos({
+      x: Math.min(e.clientX, window.innerWidth - 188),
+      y: Math.min(e.clientY, window.innerHeight - 52),
+    });
+  };
+
+  const handleOpenFolder = () => {
+    setMenuPos(null);
+    if (task.localPath) void openInFolder(task.localPath);
+  };
   const typeBadgeVariant = task.type === "video" ? "video" : task.type === "image_set" ? "image_set" : "long_video" as const;
 
   const handleAction = () => {
@@ -33,7 +69,10 @@ export function TaskItem({ task, onPause, onResume, onRetry, onDelete }: TaskIte
   };
 
   return (
-    <div className={`flex items-center gap-3 px-6 py-3 border-b border-border-light hover:bg-bg-hover transition-colors ${isFailed ? "border-l-3 border-l-error" : ""}`}>
+    <div
+      onContextMenu={handleContextMenu}
+      className={`flex items-center gap-3 px-6 py-3 border-b border-border-light hover:bg-bg-hover transition-colors ${isFailed ? "border-l-3 border-l-error" : ""}`}
+    >
       {/* Thumbnail */}
       <div className="w-16 h-16 rounded-sm bg-bg-hover flex-shrink-0 flex items-center justify-center text-text-disabled text-xs">
         {task.coverUrl ? (
@@ -115,6 +154,27 @@ export function TaskItem({ task, onPause, onResume, onRetry, onDelete }: TaskIte
           </button>
         )}
       </div>
+      {menuPos &&
+        createPortal(
+          <div
+            role="menu"
+            className="fixed z-50 min-w-[168px] rounded-md border border-border-light bg-bg-base py-1 shadow-lg"
+            style={{ left: menuPos.x, top: menuPos.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              role="menuitem"
+              type="button"
+              disabled={!canOpenFolder}
+              onClick={handleOpenFolder}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-bg-hover disabled:cursor-not-allowed disabled:text-text-disabled disabled:hover:bg-transparent"
+            >
+              <FolderOpen size={14} />
+              <span>在文件夹中打开</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
