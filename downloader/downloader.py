@@ -61,6 +61,8 @@ logger = get_logger(__name__)
 
 # 辅助文本/元数据文件默认关闭写盘；保留实现，需要时置 True 即可恢复
 WRITE_AUXILIARY_FILES: bool = False
+# 封面图片默认关闭下载；保留实现，需要时置 True 即可恢复
+DOWNLOAD_COVER: bool = False
 
 # === 常量（设计文档 5.2 / 5.3 节）===
 
@@ -822,13 +824,14 @@ class Downloader:
     ) -> None:
         """保存封面与辅助输出（失败不影响主下载）。
 
-        desc.txt / raw.json / metadata.* 由模块开关 ``WRITE_AUXILIARY_FILES`` 控制，
-        当前默认关闭写盘，但实现与元数据入库逻辑保留。
+        封面由 ``DOWNLOAD_COVER`` 控制，desc.txt / raw.json / metadata.* 由
+        ``WRITE_AUXILIARY_FILES`` 控制；当前均默认关闭写盘，实现保留。
         """
         if self._is_bilibili_item(task_item):
             return
         try:
-            await self._save_cover(task_item, work_dir)
+            if DOWNLOAD_COVER:
+                await self._save_cover(task_item, work_dir)
             if not WRITE_AUXILIARY_FILES:
                 return
             metadata = (

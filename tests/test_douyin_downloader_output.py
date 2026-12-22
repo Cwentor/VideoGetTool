@@ -136,6 +136,7 @@ class TestVideoOutputLayout:
         self, tmp_path: Path, monkeypatch
     ) -> None:
         monkeypatch.setattr(downloader_module, "WRITE_AUXILIARY_FILES", True)
+        monkeypatch.setattr(downloader_module, "DOWNLOAD_COVER", True)
         conn, _, item_repo, reporter, item, _, _ = _setup_item(tmp_path)
         handler = _handler({"https://cdn.example.com/video.mp4": b"video-bytes"})
         dl = _downloader(conn, reporter, handler)
@@ -157,7 +158,7 @@ class TestVideoOutputLayout:
         assert saved.local_path == str((work_dir / f"{base}.mp4").resolve())
         assert saved.output_dir == str(work_dir)
 
-    async def test_auxiliary_files_disabled_by_default(self, tmp_path: Path) -> None:
+    async def test_auxiliary_and_cover_disabled_by_default(self, tmp_path: Path) -> None:
         conn, _, item_repo, reporter, item, _, _ = _setup_item(tmp_path)
         handler = _handler({"https://cdn.example.com/video.mp4": b"video-bytes"})
         dl = _downloader(conn, reporter, handler)
@@ -166,7 +167,7 @@ class TestVideoOutputLayout:
         work_dir = tmp_path / base
         assert result.success is True
         assert (work_dir / f"{base}.mp4").read_bytes() == b"video-bytes"
-        assert (work_dir / "cover.jpg").exists()
+        assert not (work_dir / "cover.jpg").exists()
         assert not (work_dir / "desc.txt").exists()
         assert not (work_dir / "raw.json").exists()
         assert not (work_dir / "metadata.json").exists()
@@ -227,6 +228,7 @@ class TestVideoOutputLayout:
 class TestImageSetOutput:
     async def test_image_set_writes_items_and_metadata(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setattr(downloader_module, "WRITE_AUXILIARY_FILES", True)
+        monkeypatch.setattr(downloader_module, "DOWNLOAD_COVER", True)
         urls = "https://cdn.example.com/p1.jpg\nhttps://cdn.example.com/clip.mp4"
         conn, _, item_repo, reporter, item, _, _ = _setup_item(
             tmp_path,

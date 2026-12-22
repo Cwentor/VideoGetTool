@@ -449,7 +449,7 @@ winget install Gyan.FFmpeg
 
 <br>
 
-默认保存在 `%USERPROFILE%/Downloads/VideoGetTool/` 目录下，每个抖音作品在独立子目录中保存视频/图集与封面（`desc.txt`、`raw.json`、`metadata.json/csv` 默认关闭写入，元数据导出功能与相关实现保留）；你可以在 **设置页** 中随时更改下载目录与元数据格式（JSON / CSV）。
+默认保存在 `%USERPROFILE%/Downloads/VideoGetTool/` 目录下，每个抖音作品在独立子目录中保存视频/图集（封面 `cover.*`、`desc.txt`、`raw.json`、`metadata.json/csv` 默认关闭写入，下载逻辑与相关实现保留）；你可以在 **设置页** 中随时更改下载目录。
 
 </details>
 
