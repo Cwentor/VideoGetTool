@@ -432,6 +432,82 @@ async def collect_subscription_items(sub_id: int, status: str = "new"):
     }
 
 
+class BatchItemActionRequest(BaseModel):
+    """按作品 ID 批量处理请求。"""
+
+    item_ids: list[int]
+    action: str  # accept / skip
+
+
+@router.post("/items/batch")
+async def batch_subscription_items(req: BatchItemActionRequest):
+    """按指定作品 ID 批量下载（合并为一个下载任务入队）或批量跳过。"""
+    if ctx.subscription_repo is None or ctx.scheduler is None:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    if req.action not in ("accept", "skip"):
+        raise HTTPException(status_code=400, detail="操作类型仅支持 accept 或 skip")
+
+    unique_ids = list(dict.fromkeys(req.item_ids))[:2000]
+    items = []
+    for iid in unique_ids:
+        it = ctx.subscription_repo.get_item(iid)
+        if it is not None:
+            items.append(it)
+
+    if req.action == "skip":
+        for it in items:
+            if it.id is not None:
+                ctx.subscription_repo.update_item_status(
+                    it.id, SubscriptionItemStatus.SKIPPED.value
+                )
+        return {
+            "message": f"已跳过 {len(items)} 个作品",
+            "queued": 0,
+            "count": len(items),
+            "task_id": 0,
+        }
+
+    if not items:
+        return {
+            "message": "没有可入队的作品",
+            "queued": 0,
+            "count": 0,
+            "task_id": 0,
+        }
+
+    from backend.api.download import enqueue_download_items
+
+    payload = [
+        {
+            "url": it.url,
+            "title": it.title,
+            "author": it.author,
+            "type": it.type,
+            "aweme_id": it.aweme_id,
+            "cover_url": it.cover_url,
+            "image_count": it.image_count,
+        }
+        for it in items
+    ]
+    task_id = await enqueue_download_items(
+        source_type="subscription",
+        source_url=items[0].url,
+        items=payload,
+        download_dir=None,
+    )
+    for it in items:
+        if it.id is not None:
+            ctx.subscription_repo.update_item_status(
+                it.id, SubscriptionItemStatus.ACCEPTED.value
+            )
+    return {
+        "message": f"已入队 {len(items)} 个作品",
+        "queued": len(items),
+        "count": len(items),
+        "task_id": task_id,
+    }
+
+
 @router.post("/{sub_id}/items/skip-all-new")
 async def skip_all_new_items(sub_id: int):
     """跳过某订阅的所有新作品（一键清理）。"""

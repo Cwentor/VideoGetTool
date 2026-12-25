@@ -63,6 +63,7 @@ export default function SubscriptionPanel() {
     lastScans,
     setItemFilter,
     collectFiltered,
+    batchOperate,
   } = useSubscriptionStore();
 
   // 添加表单
@@ -71,6 +72,8 @@ export default function SubscriptionPanel() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [maxItems, setMaxItems] = useState(0);
+  const [selectedMap, setSelectedMap] = useState<Record<number, number[]>>({});
+  const [batchBusy, setBatchBusy] = useState(false);
   const [adding, setAdding] = useState(false);
 
   // 扫描中 / 处理中的状态（按 id 记录）
@@ -193,6 +196,39 @@ export default function SubscriptionPanel() {
       next.delete(subId);
       return next;
     });
+  };
+
+  const toggleSelectItem = (subId: number, itemId: number) => {
+    setSelectedMap((prev) => {
+      const cur = new Set(prev[subId] || []);
+      if (cur.has(itemId)) cur.delete(itemId);
+      else cur.add(itemId);
+      return { ...prev, [subId]: Array.from(cur) };
+    });
+  };
+
+  const toggleSelectAll = (subId: number, allIds: number[]) => {
+    setSelectedMap((prev) => {
+      const cur = new Set(prev[subId] || []);
+      const allSelected = allIds.length > 0 && allIds.every((id) => cur.has(id));
+      if (allSelected) return { ...prev, [subId]: [] };
+      return { ...prev, [subId]: allIds };
+    });
+  };
+
+  const handleBatchOperate = async (subId: number, action: "accept" | "skip") => {
+    const ids = (selectedMap[subId] || []).filter((id) => Number.isFinite(id));
+    if (ids.length === 0) return;
+    if (action === "accept" && !window.confirm(`确定将勾选的 ${ids.length} 个作品合并为一个任务加入下载队列吗？`)) {
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      await batchOperate(subId, ids, action);
+      setSelectedMap((prev) => ({ ...prev, [subId]: [] }));
+    } finally {
+      setBatchBusy(false);
+    }
   };
 
   const handleCollectAll = async (subId: number) => {
@@ -427,10 +463,33 @@ export default function SubscriptionPanel() {
                     <div className="border-t border-border-light px-4 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                         <div className="flex items-center gap-2 text-xs text-text-secondary">
+                          {(() => {
+                            const curIds = items.map((it) => it.id);
+                            const selSet = new Set(selectedMap[sub.id] || []);
+                            const selVisibleCount = curIds.filter((id) => selSet.has(id)).length;
+                            const allSelected = curIds.length > 0 && selVisibleCount === curIds.length;
+                            return (
+                              <input
+                                type="checkbox"
+                                aria-label="全选当前列表"
+                                title="全选 / 取消全选当前列表"
+                                checked={allSelected}
+                                ref={(el) => {
+                                  if (el)
+                                    el.indeterminate = selVisibleCount > 0 && !allSelected;
+                                }}
+                                onChange={() => toggleSelectAll(sub.id, curIds)}
+                                className="w-3.5 h-3.5 accent-purple-600 cursor-pointer flex-shrink-0"
+                              />
+                            );
+                          })()}
                           <select
                             aria-label="作品状态筛选"
                             value={itemFilters[sub.id] ?? "new"}
-                            onChange={(e) => setItemFilter(sub.id, e.target.value)}
+                            onChange={(e) => {
+                              setSelectedMap((prev) => ({ ...prev, [sub.id]: [] }));
+                              setItemFilter(sub.id, e.target.value);
+                            }}
                             className="h-7 px-2 rounded-md border border-border-light bg-bg-input text-xs text-text-primary outline-none cursor-pointer"
                           >
                             <option value="new">新作品</option>
@@ -440,16 +499,62 @@ export default function SubscriptionPanel() {
                           </select>
                           <span>
                             共 {items.length} 条
+                            {(() => {
+                              const selSet = new Set(selectedMap[sub.id] || []);
+                              const cnt = items.filter((it) => selSet.has(it.id)).length;
+                              return cnt > 0 ? ` · 已选 ${cnt}` : "";
+                            })()}
                             {itemsLoadingFlag && (
                               <Loader2 size={12} className="inline ml-1 animate-spin" />
                             )}
                           </span>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex items-center gap-2">
+                          {(() => {
+                            const selSet = new Set(selectedMap[sub.id] || []);
+                            const selIds = items
+                              .filter((it) => selSet.has(it.id))
+                              .map((it) => it.id);
+                            if (selIds.length > 0) {
+                              return (
+                                <>
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    disabled={batchBusy}
+                                    onClick={() => handleBatchOperate(sub.id, "accept")}
+                                  >
+                                    <Download size={14} className="mr-1" />
+                                    下载所选 ({selIds.length})
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="text-warning"
+                                    disabled={batchBusy}
+                                    onClick={() => handleBatchOperate(sub.id, "skip")}
+                                  >
+                                    跳过所选
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={batchBusy}
+                                    onClick={() =>
+                                      setSelectedMap((prev) => ({ ...prev, [sub.id]: [] }))
+                                    }
+                                  >
+                                    取消选择
+                                  </Button>
+                                </>
+                              );
+                            }
+                            return null;
+                          })()}
                           <Button
                             variant="ghost"
                             size="sm"
-                            disabled={items.length === 0}
+                            disabled={items.length === 0 || batchBusy}
                             onClick={() => {
                               const f = itemFilters[sub.id] ?? "new";
                               if (f === "new") handleCollectAll(sub.id);
@@ -520,8 +625,23 @@ export default function SubscriptionPanel() {
                                 : item.type === "long_video"
                                   ? "long_video"
                                   : "video";
+                            const isSelected = (selectedMap[sub.id] || []).includes(item.id);
                             return (
-                              <div key={item.id} className="flex items-center gap-3 py-2">
+                              <div
+                                key={item.id}
+                                onClick={() => toggleSelectItem(sub.id, item.id)}
+                                className={`flex items-center gap-3 py-2 rounded-md px-1.5 cursor-pointer transition-colors ${
+                                  isSelected ? "bg-bg-selected" : "hover:bg-bg-hover"
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  aria-label={`选择作品 ${item.title || item.id}`}
+                                  checked={isSelected}
+                                  onChange={() => toggleSelectItem(sub.id, item.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="w-3.5 h-3.5 accent-purple-600 cursor-pointer flex-shrink-0"
+                                />
                                 <div className="w-12 h-12 rounded-sm bg-bg-hover flex-shrink-0 flex items-center justify-center text-text-disabled text-xs overflow-hidden">
                                   {item.cover_url ? (
                                     <img
@@ -564,9 +684,10 @@ export default function SubscriptionPanel() {
                                   variant={item.status === "new" ? "primary" : "ghost"}
                                   size="sm"
                                   disabled={isProcessing}
-                                  onClick={() =>
-                                    handleAccept(sub.id, item.id, item.status !== "new")
-                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAccept(sub.id, item.id, item.status !== "new");
+                                  }}
                                   title={item.status === "new" ? "下载该作品" : "重新入队下载该作品"}
                                 >
                                   {isProcessing ? (
@@ -582,7 +703,10 @@ export default function SubscriptionPanel() {
                                     size="sm"
                                     className="text-warning"
                                     disabled={isProcessing}
-                                    onClick={() => handleSkip(sub.id, item.id)}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSkip(sub.id, item.id);
+                                    }}
                                     title="跳过该作品"
                                   >
                                     跳过

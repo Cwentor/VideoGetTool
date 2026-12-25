@@ -489,6 +489,16 @@ export async function acceptSubscriptionItem(
   });
 }
 
+export async function batchSubscriptionItems(
+  itemIds: number[],
+  action: "accept" | "skip",
+): Promise<{ message: string; queued: number; count: number; task_id: number }> {
+  return request("/subscription/items/batch", {
+    method: "POST",
+    body: JSON.stringify({ item_ids: itemIds, action }),
+  });
+}
+
 export async function collectSubscriptionItems(
   subId: number,
   status: string = "new",

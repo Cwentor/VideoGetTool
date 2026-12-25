@@ -51,6 +51,12 @@ interface SubscriptionStore {
   setItemFilter: (subId: number, status: string) => Promise<void>;
   /** 按当前筛选状态批量入队（不重新扫描） */
   collectFiltered: (subId: number, status: string) => Promise<void>;
+  /** 按勾选的作品 ID 批量入队或跳过 */
+  batchOperate: (
+    subId: number,
+    itemIds: number[],
+    action: "accept" | "skip",
+  ) => Promise<void>;
   /** 接受（下载）单个作品；force 允许重新下载已处理项 */
   acceptItem: (subId: number, itemId: number, force?: boolean) => Promise<void>;
   /** 跳过单个新作品 */
@@ -175,6 +181,17 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadNewItems(subId);
     } catch (e) {
       set({ error: toUserMessage(e, "批量入队下载失败") });
+    }
+  },
+
+  batchOperate: async (subId, itemIds, action) => {
+    set({ error: null });
+    try {
+      await api.batchSubscriptionItems(itemIds, action);
+      await get().loadSubscriptions();
+      await get().loadNewItems(subId);
+    } catch (e) {
+      set({ error: toUserMessage(e, action === "skip" ? "批量跳过失败" : "批量下载失败") });
     }
   },
 

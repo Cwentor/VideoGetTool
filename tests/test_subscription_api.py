@@ -354,6 +354,51 @@ class TestSubscriptionRecollect:
             == SubscriptionItemStatus.ACCEPTED.value
         )
 
+    def test_batch_accept_single_task_and_skip(self, api_client: TestClient, monkeypatch) -> None:
+        sub_id, ids = self._create_with_items(api_client)
+        calls = []
+
+        async def fake_enqueue(**kwargs):
+            calls.append(kwargs)
+            return 888
+
+        monkeypatch.setattr("backend.api.download.enqueue_download_items", fake_enqueue)
+        resp = api_client.post(
+            "/api/subscription/items/batch",
+            json={"item_ids": [ids[0], ids[1], ids[0]], "action": "accept"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["queued"] == 2
+        assert resp.json()["task_id"] == 888
+        # 合并为一次入队调用（单个下载任务），且 item_ids 已去重
+        assert len(calls) == 1
+        assert len(calls[0]["items"]) == 2
+        assert (
+            ctx.subscription_repo.get_item(ids[0]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+        assert (
+            ctx.subscription_repo.get_item(ids[1]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+
+        # 批量跳过
+        r2 = api_client.post(
+            "/api/subscription/items/batch",
+            json={"item_ids": [ids[2]], "action": "skip"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["count"] == 1
+        assert ctx.subscription_repo.get_item(ids[2]).status == SubscriptionItemStatus.SKIPPED.value
+
+        # 非法 action
+        r3 = api_client.post(
+            "/api/subscription/items/batch",
+            json={"item_ids": [ids[0]], "action": "bogus"},
+        )
+        assert r3.status_code == 400
+        assert sub_id > 0
+
     def test_collect_invalid_status_400(self, api_client: TestClient) -> None:
         sub_id, _ = self._create_with_items(api_client)
         resp = api_client.post(
