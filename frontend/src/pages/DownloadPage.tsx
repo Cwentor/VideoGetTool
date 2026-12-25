@@ -188,11 +188,6 @@ export default function DownloadPage() {
     }
   }
 
-  const handleCategoryClick = (key: StatusFilter) => {
-    // 再次点击已选中的分类则取消筛选回到全部
-    setStatusFilter((prev) => (prev === key ? "all" : key));
-  };
-
   return (
     <div className="flex flex-col h-full">
       {/* Toolbar */}
@@ -213,33 +208,23 @@ export default function DownloadPage() {
         )}
         <div className="flex-1" />
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs mr-2" role="group" aria-label="按状态筛选任务">
-            {STATUS_CATEGORIES.map((cat) => {
-              const active = statusFilter === cat.key;
-              return (
-                <button
-                  key={cat.key}
-                  type="button"
-                  aria-pressed={active}
-                  title={
-                    cat.key === "all"
-                      ? "显示全部任务"
-                      : active
-                        ? `取消「${cat.label}」筛选，显示全部任务`
-                        : `点击只显示「${cat.label}」任务`
-                  }
-                  onClick={() => handleCategoryClick(cat.key)}
-                  className={`px-2 py-1 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? cat.activeClass
-                      : `border-transparent hover:bg-bg-hover ${cat.textClass}`
-                  }`}
-                >
-                  {cat.label} {categoryCounts[cat.key]}
-                </button>
-              );
-            })}
-          </div>
+          <select
+            aria-label="按状态筛选任务"
+            title="按状态筛选任务"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+            className={`h-7 px-2 rounded-md border text-xs outline-none cursor-pointer mr-2 bg-bg-input ${
+              statusFilter !== "all"
+                ? "border-purple-500 text-purple-500 font-medium"
+                : "border-border-light text-text-secondary"
+            }`}
+          >
+            {STATUS_CATEGORIES.map((cat) => (
+              <option key={cat.key} value={cat.key} className="bg-bg-input text-text-primary">
+                {cat.label} {categoryCounts[cat.key]}
+              </option>
+            ))}
+          </select>
           <div className="relative w-48">
             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-disabled" />
             <Input
