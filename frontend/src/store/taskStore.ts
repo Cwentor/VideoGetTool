@@ -56,13 +56,11 @@ interface TaskStore {
   loading: boolean;
   /** 错误信息 */
   error: string | null;
-  /** 上次校验时间 */
-  lastVerifiedAt: string | null;
 
   /** 从 API 加载任务数据 */
   loadTasks: () => Promise<void>;
   /** 应用 WebSocket 进度更新 */
-  applyProgressUpdate: (update: { task_item_id: number; progress: number; status: string; downloaded_bytes: number; total_bytes: number }) => void;
+  applyProgressUpdate: (update: { task_item_id: number; progress: number; status: string; downloaded_bytes: number; total_bytes: number; fail_reason?: string }) => void;
   /** 应用单项完成/失败终态事件 */
   applyTerminalEvent: (update: { task_item_id: number; status: string; failReason?: string }) => void;
   /** 暂停单项 */
@@ -79,8 +77,6 @@ interface TaskStore {
   resumeAll: () => Promise<void>;
   /** 清空已完成 */
   clearCompleted: () => Promise<void>;
-  /** 校验已完成文件是否存在 */
-  verifyFiles: () => Promise<{ missing_count: number }>;
 }
 
 /** 单飞锁：避免轮询/手动刷新并发叠加发起大量串行请求 */
@@ -96,7 +92,6 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
   tasks: [],
   loading: false,
   error: null,
-  lastVerifiedAt: null,
 
   loadTasks: () => {
     if (loadInFlight) return loadInFlight;
@@ -176,6 +171,15 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
               : update.downloaded_bytes,
             totalBytes: update.total_bytes || item.totalBytes,
             failReason: undefined,
+          };
+        }
+        if (update.status === "failed") {
+          return {
+            ...item,
+            status: "failed",
+            failReason: update.fail_reason
+              ? toUserMessage(update.fail_reason, "下载失败，请重新执行")
+              : item.failReason,
           };
         }
         return {
@@ -297,20 +301,6 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
       await get().loadTasks();
     } catch (e) {
       notifyActionError(e, "清空已完成失败，请稍后重试");
-    }
-  },
-
-  verifyFiles: async () => {
-    try {
-      const result = await api.verifyCompletedFiles();
-      set({ lastVerifiedAt: new Date().toISOString() });
-      if (result.missing_count > 0) {
-        await get().loadTasks();
-      }
-      return result;
-    } catch (e) {
-      notifyActionError(e, "文件校验失败，请稍后重试");
-      return { missing_count: 0 };
     }
   },
 }));

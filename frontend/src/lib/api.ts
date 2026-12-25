@@ -169,10 +169,6 @@ export async function clearCompleted(): Promise<{ message: string }> {
   return request("/download/clear-completed", { method: "POST" });
 }
 
-export async function verifyCompletedFiles(): Promise<{ verified_count: number; missing_count: number; missing_items: { id: number; aweme_id: string | null; title: string | null; local_path: string | null }[] }> {
-  return request("/download/verify", { method: "POST" });
-}
-
 // ============ 爬虫 API ============
 
 /** 后端 /crawler/parse 与 /crawler/fetch-home 返回的解析结果项 */

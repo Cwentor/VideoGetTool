@@ -75,7 +75,6 @@ export default function DownloadPage() {
     items, loading, error,
     loadTasks, applyProgressUpdate, applyTerminalEvent,
     pauseItem, resumeItem, retryItem, retryAllFailed, pauseAll, resumeAll, clearCompleted,
-    verifyFiles,
   } = useTaskStore();
   const { addToast } = useToastStore();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -210,18 +209,6 @@ export default function DownloadPage() {
         {stats.failed > 0 && (
           <Button variant="ghost" size="sm" className="text-warning" onClick={retryAllFailed}>
             全部失败重试
-          </Button>
-        )}
-        {stats.completed > 0 && (
-          <Button variant="ghost" size="sm" onClick={async () => {
-            const result = await verifyFiles();
-            if (result.missing_count > 0) {
-              addToast(`发现 ${result.missing_count} 个文件缺失，已标记为失败`, "warning");
-            } else {
-              addToast("所有已完成文件均存在", "success");
-            }
-          }}>
-            校验文件
           </Button>
         )}
         <div className="flex-1" />

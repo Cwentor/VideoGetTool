@@ -36,6 +36,7 @@ export interface ProgressUpdate {
   progress: number;
   status: string;
   aweme_id: string | null;
+  fail_reason?: string;
 }
 
 export interface WsMessage {

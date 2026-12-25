@@ -289,6 +289,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 7.5. 启动订阅扫描器（v0.4.1）
     if ctx.subscription_scanner is not None:
         await ctx.subscription_scanner.start()
+
+    # 7.6. 后台自动核对已完成文件与磁盘一致性（替代原手动“校验文件”按钮）
+    from backend.services.file_reconciler import file_reconcile_loop
+
+    ctx._bg_tasks.append(asyncio.create_task(file_reconcile_loop()))
     log.info("调度器已启动，断点续传已恢复")
 
     yield  # FastAPI 开始处理请求
