@@ -20,11 +20,21 @@ interface SubscriptionStore {
     url: string;
     name?: string;
     interval_minutes?: number;
+    max_items?: number;
+    start_date?: string;
+    end_date?: string;
   }) => Promise<api.SubscriptionResponse | null>;
-  /** 更新订阅（启用/间隔/名称） */
+  /** 更新订阅（启用/间隔/名称/单次上限/日期范围） */
   updateSubscription: (
     subId: number,
-    params: { name?: string; interval_minutes?: number; enabled?: number },
+    params: {
+      name?: string;
+      interval_minutes?: number;
+      enabled?: number;
+      max_items?: number;
+      start_date?: string | null;
+      end_date?: string | null;
+    },
   ) => Promise<void>;
   /** 删除订阅 */
   deleteSubscription: (subId: number) => Promise<void>;
@@ -106,9 +116,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
     try {
       const result = await api.scanSubscription(subId);
       await get().loadSubscriptions();
-      if (result && result.new_count > 0) {
-        await get().loadNewItems(subId);
-      }
+      await get().loadNewItems(subId);
       return result;
     } catch (e) {
       set({ error: e instanceof Error ? e.message : "扫描失败" });

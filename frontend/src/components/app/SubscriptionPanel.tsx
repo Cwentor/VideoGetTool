@@ -64,6 +64,9 @@ export default function SubscriptionPanel() {
   // 添加表单
   const [urlInput, setUrlInput] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState(30);
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [maxItems, setMaxItems] = useState(0);
   const [adding, setAdding] = useState(false);
 
   // 扫描中 / 处理中的状态（按 id 记录）
@@ -93,14 +96,27 @@ export default function SubscriptionPanel() {
     const created = await addSubscription({
       url: urlInput.trim(),
       interval_minutes: intervalMinutes,
+      max_items: maxItems,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
     });
     setAdding(false);
     if (created) {
       setUrlInput("");
+      setStartDate("");
+      setEndDate("");
+      setMaxItems(0);
       // 自动展开新订阅并加载其列表
       setExpanded((prev) => new Set(prev).add(created.id));
       loadNewItems(created.id);
     }
+  };
+
+  const handleFilterChange = async (
+    subId: number,
+    patch: { start_date?: string | null; end_date?: string | null; max_items?: number },
+  ) => {
+    await updateSubscription(subId, patch);
   };
 
   const handleScan = async (subId: number) => {
@@ -188,9 +204,37 @@ export default function SubscriptionPanel() {
                   className="flex-1 h-9 px-3 rounded-lg bg-transparent border-0 outline-none text-sm text-text-primary placeholder:text-text-disabled focus:ring-0"
                 />
               </div>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                <span className="px-2 py-1 text-xs text-text-disabled self-center">
-                  每 {formatInterval(intervalMinutes)} 自动扫描一次该主页，发现新作品可在下方选择下载或跳过
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-text-secondary">
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  title="开始日期（可选）"
+                  className="h-7 px-2 rounded glass-surface text-xs text-text-secondary outline-none"
+                />
+                <span className="text-text-disabled">至</span>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  title="结束日期（可选）"
+                  className="h-7 px-2 rounded glass-surface text-xs text-text-secondary outline-none"
+                />
+                <select
+                  value={maxItems}
+                  onChange={(e) => setMaxItems(Number(e.target.value))}
+                  title="单次扫描最大检查数"
+                  className="h-7 px-2 rounded glass-surface text-xs text-text-secondary outline-none cursor-pointer"
+                >
+                  <option value={0}>不限数量</option>
+                  <option value={30}>30 条</option>
+                  <option value={100}>100 条</option>
+                  <option value={200}>200 条</option>
+                  <option value={500}>500 条</option>
+                  <option value={1000}>1000 条</option>
+                </select>
+                <span className="text-text-disabled">
+                  每 {formatInterval(intervalMinutes)} 自动扫描；不限或设起始日期后自动多页翻页，直到日期下界或无更多数据（筛选单日可将起止日期设为同一天）
                 </span>
               </div>
             </div>
@@ -282,6 +326,45 @@ export default function SubscriptionPanel() {
                             （失败{sub.last_scan_error ? `: ${sub.last_scan_error}` : ""}）
                           </span>
                         )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-text-secondary">
+                        <span>日期</span>
+                        <input
+                          type="date"
+                          value={sub.start_date || ""}
+                          onChange={(e) =>
+                            handleFilterChange(sub.id, { start_date: e.target.value || null })
+                          }
+                          title="开始日期（含当天，清空则不限起始）"
+                          className="h-6 px-1.5 rounded glass-surface text-xs text-text-secondary outline-none"
+                        />
+                        <span>至</span>
+                        <input
+                          type="date"
+                          value={sub.end_date || ""}
+                          onChange={(e) =>
+                            handleFilterChange(sub.id, { end_date: e.target.value || null })
+                          }
+                          title="结束日期（含当天，清空则不限结束）"
+                          className="h-6 px-1.5 rounded glass-surface text-xs text-text-secondary outline-none"
+                        />
+                        <span className="ml-1">单次上限</span>
+                        <select
+                          value={sub.max_items}
+                          onChange={(e) =>
+                            handleFilterChange(sub.id, { max_items: Number(e.target.value) })
+                          }
+                          title="0 为不限，自动多页翻页"
+                          className="h-6 px-1.5 rounded glass-surface text-xs text-text-secondary outline-none cursor-pointer"
+                        >
+                          <option value={0}>不限</option>
+                          <option value={30}>30</option>
+                          <option value={100}>100</option>
+                          <option value={200}>200</option>
+                          <option value={500}>500</option>
+                          <option value={1000}>1000</option>
+                        </select>
+                        <span className="text-text-disabled">改后点刷新立即抓取</span>
                       </div>
                     </div>
                     <button

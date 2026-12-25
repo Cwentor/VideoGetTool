@@ -184,12 +184,14 @@ class Subscription:
     name: str = ""  # 订阅名称（用户备注，可空）
     interval_minutes: int = 30  # 扫描间隔（分钟）
     enabled: int = 1  # 1 启用 / 0 停用
-    max_items: int = 30  # 每次扫描最多检查的新作品数
+    max_items: int = 30  # 每次扫描最多检查的作品数；0 表示不限（自动多页翻页）
     last_scan_at: str | None = None  # 上次扫描时间
     last_scan_status: str = ""  # 上次扫描状态：'' 未扫描 / 'ok' / 'error'
     last_scan_error: str | None = None  # 上次扫描错误信息
     created_at: str = ""
     updated_at: str = ""
+    start_date: str | None = None  # 日期筛选下界 YYYY-MM-DD（本地日期，含当天，可空）
+    end_date: str | None = None  # 日期筛选上界 YYYY-MM-DD（本地日期，含当天，可空）
 
 
 @dataclass

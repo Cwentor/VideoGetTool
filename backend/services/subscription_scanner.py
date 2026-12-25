@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 # 扫描循环 tick 间隔（秒）：每 30 秒检查一次是否有订阅到期
 TICK_SECONDS: int = 30
 
+# 日常增量扫描（未设置 start_date）连续遇到该数量的已入库作品后提前结束本次扫描，
+# 避免放开 30 条上限后每 30 分钟把整个主页历史翻完；显式设置日期下界时不提前停止。
+INCREMENTAL_KNOWN_STOP: int = 20
+
 
 @dataclass(frozen=True)
 class ScanResult:
@@ -163,18 +167,33 @@ class SubscriptionScanner:
                 # 3. 拉取主页作品并检测新作品
                 from crawlers.user_home_crawler import HomeFilters
 
-                filters = HomeFilters(type_filter="all", max_count=sub.max_items)
+                filters = HomeFilters(
+                    type_filter="all",
+                    max_count=max(0, sub.max_items),
+                    start_date=sub.start_date,
+                    end_date=sub.end_date,
+                )
+                incremental_stop = sub.start_date is None
                 new_count = 0
                 scanned_items = 0
+                seen_in_run: set[str] = set()
+                consecutive_existing = 0
                 async for post in self.user_home_crawler.fetch_user_posts(
                     sec_user_id, filters, cookie
                 ):
                     scanned_items += 1
+                    if post.aweme_id in seen_in_run:
+                        continue
+                    seen_in_run.add(post.aweme_id)
                     existing = self.subscription_repo.get_item_by_aweme_id(
                         subscription_id, post.aweme_id
                     )
                     if existing is not None:
+                        consecutive_existing += 1
+                        if incremental_stop and consecutive_existing >= INCREMENTAL_KNOWN_STOP:
+                            break
                         continue
+                    consecutive_existing = 0
                     item = SubscriptionItem(
                         id=None,
                         subscription_id=subscription_id,

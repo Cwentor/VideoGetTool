@@ -211,10 +211,17 @@ export async function parseUrls(urls: string[]): Promise<ParseResult[]> {
 export async function fetchHome(
   url: string,
   maxItems: number = 50,
+  options?: {
+    type_filter?: string;
+    date?: string;
+    start_date?: string;
+    end_date?: string;
+    sort_by_publish_time?: boolean;
+  },
 ): Promise<{ items: ParseResult[]; has_more: boolean; total: number | null }> {
   return request("/crawler/fetch-home", {
     method: "POST",
-    body: JSON.stringify({ url, max_items: maxItems, offset: 0 }),
+    body: JSON.stringify({ url, max_items: maxItems, offset: 0, ...options }),
   });
 }
 
@@ -375,6 +382,8 @@ export interface SubscriptionResponse {
   new_count: number;
   created_at: string;
   updated_at: string;
+  start_date: string | null;
+  end_date: string | null;
 }
 
 export interface SubscriptionItemResponse {
@@ -411,6 +420,8 @@ export async function addSubscription(params: {
   name?: string;
   interval_minutes?: number;
   max_items?: number;
+  start_date?: string;
+  end_date?: string;
 }): Promise<SubscriptionResponse> {
   return request("/subscription/add", {
     method: "POST",
@@ -425,6 +436,8 @@ export async function updateSubscription(
     interval_minutes?: number;
     max_items?: number;
     enabled?: number;
+    start_date?: string | null;
+    end_date?: string | null;
   },
 ): Promise<SubscriptionResponse> {
   return request(`/subscription/${subId}/update`, {
@@ -444,9 +457,15 @@ export async function scanSubscription(subId: number): Promise<ScanResultRespons
 export async function fetchSubscriptionItems(
   subId: number,
   status?: string,
+  options?: { limit?: number; start_date?: string; end_date?: string },
 ): Promise<SubscriptionItemResponse[]> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return request(`/subscription/${subId}/items${query}`);
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.start_date) params.set("start_date", options.start_date);
+  if (options?.end_date) params.set("end_date", options.end_date);
+  const qs = params.toString();
+  return request(`/subscription/${subId}/items${qs ? `?${qs}` : ""}`);
 }
 
 export async function acceptSubscriptionItem(

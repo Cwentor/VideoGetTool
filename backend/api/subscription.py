@@ -14,13 +14,17 @@ from app.models import (
     SubscriptionItem,
     SubscriptionItemStatus,
 )
+from app.repositories import UNSET
 from backend.state import ctx
+from crawlers.user_home_crawler import normalize_date_range
 
 router = APIRouter()
 
 # 订阅间隔允许范围（分钟）
 MIN_INTERVAL_MINUTES: int = 5
 MAX_INTERVAL_MINUTES: int = 24 * 60  # 1 天
+# 单次扫描最大检查数允许范围：0 表示不限（自动翻页直到日期下界或无更多数据）
+MAX_MAX_ITEMS: int = 5000
 
 
 # === 请求/响应模型 ===
@@ -32,16 +36,20 @@ class SubscriptionCreateRequest(BaseModel):
     url: str
     name: str = ""
     interval_minutes: int = 30
-    max_items: int = 30
+    max_items: int = 0
+    start_date: str | None = None
+    end_date: str | None = None
 
 
 class SubscriptionUpdateRequest(BaseModel):
-    """更新订阅请求（仅更新非 None 字段）。"""
+    """更新订阅请求（仅更新非 None 字段；start_date/end_date 传 null 可清空）。"""
 
     name: str | None = None
     interval_minutes: int | None = None
     max_items: int | None = None
     enabled: int | None = None
+    start_date: str | None = None
+    end_date: str | None = None
 
 
 class SubscriptionResponse(BaseModel):
@@ -60,6 +68,8 @@ class SubscriptionResponse(BaseModel):
     new_count: int = 0
     created_at: str
     updated_at: str
+    start_date: str | None = None
+    end_date: str | None = None
 
 
 class SubscriptionItemResponse(BaseModel):
@@ -94,6 +104,23 @@ class ScanResponse(BaseModel):
 # === 内部辅助 ===
 
 
+def _validate_max_items(value: int) -> None:
+    if value < 0 or value > MAX_MAX_ITEMS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"单次最大检查数需在 0（不限）–{MAX_MAX_ITEMS} 之间",
+        )
+
+
+def _validate_dates(
+    start_date: str | None, end_date: str | None
+) -> tuple[str | None, str | None]:
+    try:
+        return normalize_date_range(start_date, end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"日期参数非法: {exc}") from exc
+
+
 def _subscription_response(sub: Subscription, new_count: int = 0) -> SubscriptionResponse:
     """Subscription → SubscriptionResponse。"""
     return SubscriptionResponse(
@@ -110,6 +137,8 @@ def _subscription_response(sub: Subscription, new_count: int = 0) -> Subscriptio
         new_count=new_count,
         created_at=sub.created_at,
         updated_at=sub.updated_at,
+        start_date=sub.start_date,
+        end_date=sub.end_date,
     )
 
 
@@ -160,6 +189,9 @@ async def add_subscription(req: SubscriptionCreateRequest):
             detail=f"扫描间隔需在 {MIN_INTERVAL_MINUTES}–{MAX_INTERVAL_MINUTES} 分钟之间",
         )
 
+    _validate_max_items(req.max_items)
+    start_date, end_date = _validate_dates(req.start_date, req.end_date)
+
     # 解析 URL → sec_user_id
     try:
         parsed = await ctx.url_parser.parse(req.url)
@@ -179,7 +211,9 @@ async def add_subscription(req: SubscriptionCreateRequest):
         name=req.name or "",
         interval_minutes=interval,
         enabled=1,
-        max_items=max(1, min(req.max_items, 200)),
+        max_items=req.max_items,
+        start_date=start_date,
+        end_date=end_date,
     )
     sub_id = ctx.subscription_repo.create(sub)
     created = ctx.subscription_repo.get(sub_id)
@@ -206,6 +240,13 @@ async def update_subscription(sub_id: int, req: SubscriptionUpdateRequest):
         )
     if req.enabled is not None and req.enabled not in (0, 1):
         raise HTTPException(status_code=400, detail="enabled 仅可为 0 或 1")
+    if req.max_items is not None:
+        _validate_max_items(req.max_items)
+
+    fields_set = req.model_fields_set
+    new_start = req.start_date if "start_date" in fields_set else sub.start_date
+    new_end = req.end_date if "end_date" in fields_set else sub.end_date
+    _validate_dates(new_start, new_end)
 
     ctx.subscription_repo.update(
         sub_id,
@@ -213,6 +254,8 @@ async def update_subscription(sub_id: int, req: SubscriptionUpdateRequest):
         interval_minutes=req.interval_minutes,
         max_items=req.max_items,
         enabled=req.enabled,
+        start_date=(req.start_date or None) if "start_date" in fields_set else UNSET,
+        end_date=(req.end_date or None) if "end_date" in fields_set else UNSET,
     )
     updated = ctx.subscription_repo.get(sub_id)
     if updated is None:
@@ -252,8 +295,14 @@ async def scan_subscription_now(sub_id: int):
 
 
 @router.get("/{sub_id}/items", response_model=list[SubscriptionItemResponse])
-async def list_subscription_items(sub_id: int, status: str | None = None):
-    """获取订阅的作品列表，可按状态过滤（如 ?status=new）。"""
+async def list_subscription_items(
+    sub_id: int,
+    status: str | None = None,
+    limit: int | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+):
+    """获取订阅的作品列表，按发布时间从新到旧，可按状态与发布日期范围过滤。"""
     if ctx.subscription_repo is None:
         raise HTTPException(status_code=503, detail="Service not ready")
     sub = ctx.subscription_repo.get(sub_id)
@@ -265,7 +314,12 @@ async def list_subscription_items(sub_id: int, status: str | None = None):
         SubscriptionItemStatus.SKIPPED.value,
     ):
         raise HTTPException(status_code=400, detail="状态参数非法")
-    items = ctx.subscription_repo.get_items(sub_id, status=status, limit=200)
+    if limit is not None and limit < 0:
+        raise HTTPException(status_code=400, detail="limit 不能为负数")
+    start, end = _validate_dates(start_date, end_date)
+    items = ctx.subscription_repo.get_items(
+        sub_id, status=status, limit=limit, start_date=start, end_date=end
+    )
     return [_item_response(item) for item in items]
 
 
