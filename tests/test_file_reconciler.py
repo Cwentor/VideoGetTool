@@ -61,9 +61,7 @@ def _make_completed_task(task_repo, item_repo, tmp_path: Path, items):
 
 
 class TestReconcileCompletedFiles:
-    async def test_missing_video_marked_failed_and_parent_synced(
-        self, repos, tmp_path
-    ):
+    async def test_missing_video_marked_failed_and_parent_synced(self, repos, tmp_path):
         task_repo, item_repo, broadcast = repos
         exist_file = tmp_path / "exist.mp4"
         exist_file.write_bytes(b"x" * 10)

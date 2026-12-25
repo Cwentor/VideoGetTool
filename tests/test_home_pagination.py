@@ -109,15 +109,10 @@ class TestMultiPageAndBoundaries:
         assert len(items) == 80
         assert len({i.aweme_id for i in items}) == 80
         assert http_client.get.await_count == 4
-        cursors = [
-            call.kwargs["params"]["max_cursor"]
-            for call in http_client.get.await_args_list
-        ]
+        cursors = [call.kwargs["params"]["max_cursor"] for call in http_client.get.await_args_list]
         assert cursors == ["0", "100", "200", "300"]
 
-    async def test_date_range_auto_paginates_and_stops_at_start_boundary(
-        self, crawler_env
-    ) -> None:
+    async def test_date_range_auto_paginates_and_stops_at_start_boundary(self, crawler_env) -> None:
         crawler, http_client = crawler_env
         start_ts = local_date_to_timestamp("2026-12-10", end_of_day=False)
         end_ts = local_date_to_timestamp("2026-12-20", end_of_day=True)
@@ -165,9 +160,11 @@ class TestMultiPageAndBoundaries:
         assert ids == {"in-20", "in-15", "in-12", "in-start-edge"}
         assert http_client.get.await_count == 3
         for i in items:
-            ts = datetime.strptime(i.create_time, "%Y-%m-%dT%H:%M:%SZ").replace(
-                tzinfo=__import__("datetime").UTC
-            ).timestamp()
+            ts = (
+                datetime.strptime(i.create_time, "%Y-%m-%dT%H:%M:%SZ")
+                .replace(tzinfo=__import__("datetime").UTC)
+                .timestamp()
+            )
             assert start_ts <= ts <= end_ts
 
     async def test_single_date_filter_and_local_timezone_edges(self, crawler_env) -> None:
@@ -208,9 +205,7 @@ class TestMultiPageAndBoundaries:
         assert [i.aweme_id for i in items] == ["new-1", "new-2"]
         assert http_client.get.await_count == 2
 
-    async def test_duplicates_deduplicated_and_max_count_counts_unique(
-        self, crawler_env
-    ) -> None:
+    async def test_duplicates_deduplicated_and_max_count_counts_unique(self, crawler_env) -> None:
         crawler, http_client = crawler_env
         t = _ts(2026, 12, 20)
         page1 = _page(
@@ -233,9 +228,7 @@ class TestMultiPageAndBoundaries:
 
         items = [
             item
-            async for item in crawler.fetch_user_posts(
-                "sec1", HomeFilters(max_count=3), "cookie"
-            )
+            async for item in crawler.fetch_user_posts("sec1", HomeFilters(max_count=3), "cookie")
         ]
         assert [i.aweme_id for i in items] == ["A", "B", "C"]
         assert http_client.get.await_count == 2
@@ -283,10 +276,7 @@ class TestMultiPageAndBoundaries:
         http_client.get.reset_mock()
         http_client.get.side_effect = None
         http_client.get.return_value = _page([_aweme("x", t)], has_more=1, cursor=-5)
-        neg = [
-            item
-            async for item in crawler.fetch_user_posts("sec1", HomeFilters(), "cookie")
-        ]
+        neg = [item async for item in crawler.fetch_user_posts("sec1", HomeFilters(), "cookie")]
         assert len(neg) == 1
         assert http_client.get.await_count == 1
 
@@ -408,18 +398,27 @@ class TestFetchHomeApi:
 
     def test_fetch_home_rejects_invalid_date_and_max_items(self, crawler_api_client) -> None:
         url = "https://www.douyin.com/user/sec1"
-        assert crawler_api_client.post(
-            "/api/crawler/fetch-home",
-            json={"url": url, "start_date": "2026-02-30"},
-        ).status_code == 400
-        assert crawler_api_client.post(
-            "/api/crawler/fetch-home",
-            json={"url": url, "start_date": "2026-12-20", "end_date": "2026-12-10"},
-        ).status_code == 400
-        assert crawler_api_client.post(
-            "/api/crawler/fetch-home",
-            json={"url": url, "max_items": -1},
-        ).status_code == 400
+        assert (
+            crawler_api_client.post(
+                "/api/crawler/fetch-home",
+                json={"url": url, "start_date": "2026-02-30"},
+            ).status_code
+            == 400
+        )
+        assert (
+            crawler_api_client.post(
+                "/api/crawler/fetch-home",
+                json={"url": url, "start_date": "2026-12-20", "end_date": "2026-12-10"},
+            ).status_code
+            == 400
+        )
+        assert (
+            crawler_api_client.post(
+                "/api/crawler/fetch-home",
+                json={"url": url, "max_items": -1},
+            ).status_code
+            == 400
+        )
 
 
 @pytest.fixture
@@ -477,10 +476,13 @@ class TestSubscriptionApiDateAndLimit:
             },
         )
         assert bad_range.status_code == 400
-        assert sub_api_client.post(
-            "/api/subscription/add",
-            json={"url": "https://www.douyin.com/user/sec1", "max_items": 99999},
-        ).status_code == 400
+        assert (
+            sub_api_client.post(
+                "/api/subscription/add",
+                json={"url": "https://www.douyin.com/user/sec1", "max_items": 99999},
+            ).status_code
+            == 400
+        )
 
     def test_update_and_clear_date_filters(self, sub_api_client) -> None:
         sub_id = sub_api_client.post(
@@ -568,8 +570,7 @@ def test_migration_v6_to_v7_adds_date_columns_and_lifts_legacy_30() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute(
-            """
+        conn.execute("""
             CREATE TABLE subscriptions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 url TEXT NOT NULL,
@@ -584,8 +585,7 @@ def test_migration_v6_to_v7_adds_date_columns_and_lifts_legacy_30() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
-            """
-        )
+            """)
         for uid, mi in (("sec-a", 30), ("sec-b", 50)):
             conn.execute(
                 "INSERT INTO subscriptions (url, sec_user_id, max_items, created_at, updated_at) "

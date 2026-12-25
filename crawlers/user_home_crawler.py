@@ -368,9 +368,7 @@ class UserHomeCrawler:
         """一次性抓取并按发布时间全局从新到旧排序（自动去重）。"""
         items = [
             item
-            async for item in self.fetch_user_posts(
-                sec_user_id, filters, cookie, progress_callback
-            )
+            async for item in self.fetch_user_posts(sec_user_id, filters, cookie, progress_callback)
         ]
         return self._sort_items_by_time_desc(items)
 

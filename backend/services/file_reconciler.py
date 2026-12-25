@@ -67,9 +67,7 @@ def _sync_parent_task_stats(task_id: int) -> None:
     failed_count = sum(1 for it in items if it.status == "failed")
     active_count = sum(1 for it in items if it.status in ("pending", "downloading", "paused"))
 
-    ctx.task_repo.update_progress(
-        task_id, completed_items=completed_count, total_items=len(items)
-    )
+    ctx.task_repo.update_progress(task_id, completed_items=completed_count, total_items=len(items))
     task = ctx.task_repo.get(task_id)
     old_status = task.status if task else None
     if completed_count == len(items):
@@ -104,9 +102,7 @@ async def reconcile_completed_files(*, broadcast: bool = True) -> dict[str, Any]
     snapshot = [(it.id, it.local_path, it.type) for it in completed_items]
 
     # 磁盘 I/O 放线程池，数据库读写在当前事件循环线程执行
-    reasons = await asyncio.to_thread(
-        lambda: [_check_one_on_disk(p, t) for _, p, t in snapshot]
-    )
+    reasons = await asyncio.to_thread(lambda: [_check_one_on_disk(p, t) for _, p, t in snapshot])
 
     missing_updates: list[dict[str, Any]] = []
     affected_tasks: set[int] = set()
@@ -119,9 +115,7 @@ async def reconcile_completed_files(*, broadcast: bool = True) -> dict[str, Any]
         verified_count += 1
         if reason is None:
             continue
-        ctx.task_item_repo.update_status(
-            item_id, TaskItemStatus.FAILED.value, fail_reason=reason
-        )
+        ctx.task_item_repo.update_status(item_id, TaskItemStatus.FAILED.value, fail_reason=reason)
         affected_tasks.add(item.task_id)
         missing_items.append(
             {

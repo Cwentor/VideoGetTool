@@ -211,8 +211,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                             100.0
                             if update.status == "completed" or update.status == "processing"
                             else round(
-                                (update.downloaded_bytes / max(update.total_bytes, 1))
-                                * 100,
+                                (update.downloaded_bytes / max(update.total_bytes, 1)) * 100,
                                 1,
                             )
                         ),

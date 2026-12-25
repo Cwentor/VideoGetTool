@@ -97,6 +97,7 @@ def _friendly_download_error(err: object) -> str:
         return "网络连接异常或响应超时"
     return text[:120] if text else "未知网络错误"
 
+
 # 辅助文本/元数据文件默认关闭写盘；保留实现，需要时置 True 即可恢复
 WRITE_AUXILIARY_FILES: bool = False
 # 封面图片默认关闭下载；保留实现，需要时置 True 即可恢复

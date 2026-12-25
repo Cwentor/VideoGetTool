@@ -316,15 +316,13 @@ class TestSubscriptionRecollect:
         resp = api_client.post(f"/api/subscription/items/{ids[1]}/accept?force=true")
         assert resp.status_code == 200
         assert (
-            ctx.subscription_repo.get_item(ids[1]).status
-            == SubscriptionItemStatus.ACCEPTED.value
+            ctx.subscription_repo.get_item(ids[1]).status == SubscriptionItemStatus.ACCEPTED.value
         )
         # 跳过项也可重新下载
         resp2 = api_client.post(f"/api/subscription/items/{ids[2]}/accept?force=true")
         assert resp2.status_code == 200
         assert (
-            ctx.subscription_repo.get_item(ids[2]).status
-            == SubscriptionItemStatus.ACCEPTED.value
+            ctx.subscription_repo.get_item(ids[2]).status == SubscriptionItemStatus.ACCEPTED.value
         )
         assert sub_id > 0
 
@@ -339,8 +337,7 @@ class TestSubscriptionRecollect:
         assert resp.json()["queued"] == 1
         assert ctx.subscription_repo.get_item(ids[0]).status == SubscriptionItemStatus.NEW.value
         assert (
-            ctx.subscription_repo.get_item(ids[2]).status
-            == SubscriptionItemStatus.ACCEPTED.value
+            ctx.subscription_repo.get_item(ids[2]).status == SubscriptionItemStatus.ACCEPTED.value
         )
 
         # all 入队剩余全部（new + accepted + skipped = 3）
@@ -350,8 +347,7 @@ class TestSubscriptionRecollect:
         assert resp_all.status_code == 200
         assert resp_all.json()["queued"] == 3
         assert (
-            ctx.subscription_repo.get_item(ids[0]).status
-            == SubscriptionItemStatus.ACCEPTED.value
+            ctx.subscription_repo.get_item(ids[0]).status == SubscriptionItemStatus.ACCEPTED.value
         )
 
     def test_batch_accept_single_task_and_skip(self, api_client: TestClient, monkeypatch) -> None:
@@ -374,12 +370,10 @@ class TestSubscriptionRecollect:
         assert len(calls) == 1
         assert len(calls[0]["items"]) == 2
         assert (
-            ctx.subscription_repo.get_item(ids[0]).status
-            == SubscriptionItemStatus.ACCEPTED.value
+            ctx.subscription_repo.get_item(ids[0]).status == SubscriptionItemStatus.ACCEPTED.value
         )
         assert (
-            ctx.subscription_repo.get_item(ids[1]).status
-            == SubscriptionItemStatus.ACCEPTED.value
+            ctx.subscription_repo.get_item(ids[1]).status == SubscriptionItemStatus.ACCEPTED.value
         )
 
         # 批量跳过

@@ -112,9 +112,7 @@ def _validate_max_items(value: int) -> None:
         )
 
 
-def _validate_dates(
-    start_date: str | None, end_date: str | None
-) -> tuple[str | None, str | None]:
+def _validate_dates(start_date: str | None, end_date: str | None) -> tuple[str | None, str | None]:
     try:
         return normalize_date_range(start_date, end_date)
     except ValueError as exc:
@@ -420,9 +418,7 @@ async def collect_subscription_items(sub_id: int, status: str = "new"):
     )
     for it in target_items:
         if it.id is not None:
-            ctx.subscription_repo.update_item_status(
-                it.id, SubscriptionItemStatus.ACCEPTED.value
-            )
+            ctx.subscription_repo.update_item_status(it.id, SubscriptionItemStatus.ACCEPTED.value)
     return {
         "message": f"已入队 {len(target_items)} 个作品",
         "queued": len(target_items),
@@ -497,9 +493,7 @@ async def batch_subscription_items(req: BatchItemActionRequest):
     )
     for it in items:
         if it.id is not None:
-            ctx.subscription_repo.update_item_status(
-                it.id, SubscriptionItemStatus.ACCEPTED.value
-            )
+            ctx.subscription_repo.update_item_status(it.id, SubscriptionItemStatus.ACCEPTED.value)
     return {
         "message": f"已入队 {len(items)} 个作品",
         "queued": len(items),

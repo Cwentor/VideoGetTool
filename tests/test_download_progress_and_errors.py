@@ -148,9 +148,7 @@ class TestSegmentedResumeAndStability:
         try:
             with pytest.MonkeyPatch.context() as mp:
                 mp.setattr("downloader.downloader.asyncio.sleep", AsyncMock())
-                result = await dl._download_segmented(
-                    item, URL, tmp_path / "video.mp4", total
-                )
+                result = await dl._download_segmented(item, URL, tmp_path / "video.mp4", total)
             assert result.success is False
             assert "分片" in result.error
             # 第 2 个分片已下载完成，保留在磁盘供下次续传，不被整段清空
@@ -210,9 +208,7 @@ class TestSegmentedResumeAndStability:
 
         monkeypatch.setattr(dl, "_merge_segments", raise_system_exit)
         try:
-            result = await dl._download_segmented(
-                item, URL, tmp_path / "video.mp4", total
-            )
+            result = await dl._download_segmented(item, URL, tmp_path / "video.mp4", total)
             assert result.success is False
             row = dl._conn.execute(
                 "SELECT status, fail_reason FROM task_items WHERE id=?", (item.id,)
@@ -222,9 +218,7 @@ class TestSegmentedResumeAndStability:
         finally:
             await dl._http_client.aclose()
 
-    async def test_scheduler_run_download_survives_base_exception(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_scheduler_run_download_survives_base_exception(self, tmp_path: Path) -> None:
         conn = get_memory_connection()
         task_id = TaskRepository(conn).create(
             Task(
