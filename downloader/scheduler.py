@@ -120,6 +120,9 @@ class Scheduler:
                 write=10.0,
                 pool=10.0,
             ),
+            # 4 任务 × 8 分片峰值连接数约 32，默认 keepalive=20 会导致分片间
+            # 反复重建 TLS 连接拖慢下载；提高连接池上限复用长连接
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=64),
             headers=DOWNLOAD_DEFAULT_HEADERS,
         )
         self._owns_http_client = http_client is None
@@ -298,6 +301,14 @@ class Scheduler:
             self._sync_task_stats(task_item.task_id)
             if self._on_item_failed is not None:
                 self._on_item_failed(task_item.id, str(e))
+        except BaseException as e:
+            # 防止 SystemExit 等非 Exception 异常逃逸进 asyncio 事件循环导致整个后端崩溃
+            logger.error("task_item id=%s 下载被非预期异常中断: %r", task_item.id, e)
+            reason = "下载被异常中断，请点击重新执行（已保留断点进度）"
+            self._item_repo.update_status(task_item.id, "failed", fail_reason=reason)
+            self._sync_task_stats(task_item.task_id)
+            if self._on_item_failed is not None:
+                self._on_item_failed(task_item.id, reason)
 
     # === 并发数动态调整 ===
 

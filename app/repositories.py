@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
+from typing import Any
 
 from app.crypto import decrypt_secret, encrypt_secret, is_encrypted
 from app.models import (
@@ -131,8 +133,30 @@ def _row_to_metadata(row: sqlite3.Row) -> Metadata:
     )
 
 
+UNSET: Any = object()
+
+
+def _local_date_ts(date_str: str, end_of_day: bool = False) -> float:
+    """YYYY-MM-DD → 本地时区当日边界 Unix 秒。"""
+    dt = datetime.strptime(date_str, "%Y-%m-%d")
+    if end_of_day:
+        dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+    return dt.timestamp()
+
+
+def _publish_ts(publish_time: str | None) -> float | None:
+    """ISO8601 publish_time → Unix 秒（无效或空返回 None）。"""
+    if not publish_time:
+        return None
+    try:
+        return datetime.fromisoformat(publish_time.replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
 def _row_to_subscription(row: sqlite3.Row) -> Subscription:
     """将 sqlite3.Row 映射为 Subscription 实例。"""
+    keys = row.keys()
     return Subscription(
         id=row["id"],
         url=row["url"],
@@ -146,6 +170,8 @@ def _row_to_subscription(row: sqlite3.Row) -> Subscription:
         last_scan_error=row["last_scan_error"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        start_date=row["start_date"] if "start_date" in keys else None,
+        end_date=row["end_date"] if "end_date" in keys else None,
     )
 
 
@@ -813,8 +839,8 @@ class SubscriptionRepository:
                 INSERT INTO subscriptions
                     (url, sec_user_id, name, interval_minutes, enabled,
                      max_items, last_scan_at, last_scan_status, last_scan_error,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     created_at, updated_at, start_date, end_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sub.url,
@@ -828,6 +854,8 @@ class SubscriptionRepository:
                     sub.last_scan_error,
                     sub.created_at or now,
                     sub.updated_at or now,
+                    sub.start_date,
+                    sub.end_date,
                 ),
             )
             return cursor.lastrowid
@@ -875,8 +903,10 @@ class SubscriptionRepository:
         last_scan_at: str | None = None,
         last_scan_status: str | None = None,
         last_scan_error: str | None = None,
+        start_date: Any = UNSET,
+        end_date: Any = UNSET,
     ) -> None:
-        """更新订阅字段（仅更新非 None 字段）。"""
+        """更新订阅字段（仅更新非 None 字段；start_date/end_date 传 None 可显式清空）。"""
         sets: list[str] = []
         params: list = []
         if name is not None:
@@ -891,6 +921,12 @@ class SubscriptionRepository:
         if max_items is not None:
             sets.append("max_items = ?")
             params.append(max_items)
+        if start_date is not UNSET:
+            sets.append("start_date = ?")
+            params.append(start_date)
+        if end_date is not UNSET:
+            sets.append("end_date = ?")
+            params.append(end_date)
         if last_scan_at is not None:
             sets.append("last_scan_at = ?")
             params.append(last_scan_at)
@@ -942,7 +978,7 @@ class SubscriptionRepository:
                     item.updated_at or now,
                 ),
             )
-            if cursor.lastrowid == 0:
+            if cursor.rowcount == 0:
                 # 已存在相同 (subscription_id, aweme_id)，忽略并返回既有记录 id
                 existing = self._conn.execute(
                     "SELECT id FROM subscription_items "
@@ -969,23 +1005,45 @@ class SubscriptionRepository:
         return _row_to_subscription_item(row) if row else None
 
     def get_items(
-        self, sub_id: int, status: str | None = None, limit: int | None = None
+        self,
+        sub_id: int,
+        status: str | None = None,
+        limit: int | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> list[SubscriptionItem]:
         """查询订阅的作品列表。
 
-        status 为 None 时查询全部；否则按状态过滤。默认按创建时间倒序。
+        status 为 None 时查询全部；可按本地发布日期范围过滤；默认按发布时间
+        从新到旧排序（publish_time 相同或无值时按 id 倒序），最后应用 limit。
         """
         sql = "SELECT * FROM subscription_items WHERE subscription_id = ?"
         params: list = [sub_id]
         if status is not None:
             sql += " AND status = ?"
             params.append(status)
-        sql += " ORDER BY created_at DESC"
-        if limit is not None:
-            sql += " LIMIT ?"
-            params.append(limit)
+        sql += " ORDER BY COALESCE(publish_time, '') DESC, id DESC"
         rows = self._conn.execute(sql, params).fetchall()
-        return [_row_to_subscription_item(row) for row in rows]
+        items = [_row_to_subscription_item(row) for row in rows]
+
+        start_ts = _local_date_ts(start_date) if start_date else None
+        end_ts = _local_date_ts(end_date, end_of_day=True) if end_date else None
+        if start_ts is not None or end_ts is not None:
+            filtered: list[SubscriptionItem] = []
+            for it in items:
+                ts = _publish_ts(it.publish_time)
+                if ts is None:
+                    continue
+                if start_ts is not None and ts < start_ts:
+                    continue
+                if end_ts is not None and ts > end_ts:
+                    continue
+                filtered.append(it)
+            items = filtered
+
+        if limit is not None:
+            items = items[: max(0, limit)]
+        return items
 
     def get_new_items(self, sub_id: int, limit: int | None = None) -> list[SubscriptionItem]:
         """查询订阅的新作品（status='new'）。"""

@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { useToastStore } from "../store/toastStore";
 import * as api from "../lib/api";
 import { pickDirectory } from "../lib/tauri";
+import { toUserMessage } from "../lib/errorMessage";
 
 type Step = "welcome" | "directory" | "cookie" | "complete";
 
@@ -48,7 +49,7 @@ export default function OnboardingPage() {
       await api.updateConfig({ download_dir: downloadDir });
       setStep("cookie");
     } catch (e) {
-      addToast("保存目录失败", "error");
+      addToast(toUserMessage(e, "保存目录失败"), "error");
     } finally {
       setLoading(false);
     }
@@ -72,7 +73,7 @@ export default function OnboardingPage() {
       }
       setStep("complete");
     } catch (e) {
-      addToast("添加 Cookie 失败", "error");
+      addToast(toUserMessage(e, "添加 Cookie 失败"), "error");
     } finally {
       setLoading(false);
     }

@@ -59,6 +59,44 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+
+def _safe_unlink(path: Path) -> None:
+    """删除临时文件的最佳努力封装：删除失败（占用/权限/拦截）只记日志不抛错。
+
+    避免临时分片清理失败把已经合并成功的视频误判为失败，或异常中断事件循环。
+    """
+    try:
+        path.unlink(missing_ok=True)
+    except Exception as exc:
+        logger.warning("临时文件清理失败（已忽略）: %s (%s)", path, exc)
+
+
+def _friendly_download_error(err: object) -> str:
+    """将底层下载异常转为简洁中文原因（保留 HTTP 状态码供直链失效判断）。"""
+    if isinstance(err, SystemExit):
+        return "临时文件清理被外部安全策略拦截"
+    text = str(err or "").strip()
+    m = re.search(r"HTTP (\d{3})", text)
+    if m:
+        code = int(m.group(1))
+        desc = {
+            400: "请求无效",
+            401: "登录状态失效，请重新配置 Cookie",
+            403: "没有访问权限或链接已过期",
+            404: "资源不存在或已被删除",
+            412: "触发平台风控限流",
+            416: "分片范围请求异常",
+            429: "请求过于频繁，触发限流",
+            461: "触发平台风控验证",
+        }.get(code)
+        if desc is None and 500 <= code <= 599:
+            desc = "服务器暂时不可用"
+        return f"HTTP {code}" + (f"（{desc}）" if desc else "")
+    low = text.lower()
+    if any(k in low for k in ("timeout", "timed out", "connect", "network", "http", "ssl", "eof")):
+        return "网络连接异常或响应超时"
+    return text[:120] if text else "未知网络错误"
+
 # 辅助文本/元数据文件默认关闭写盘；保留实现，需要时置 True 即可恢复
 WRITE_AUXILIARY_FILES: bool = False
 # 封面图片默认关闭下载；保留实现，需要时置 True 即可恢复
@@ -391,6 +429,21 @@ class Downloader:
                     "UPDATE task_items SET status=?, updated_at=? WHERE id=?",
                     (status, now, task_item_id),
                 )
+        # 终态完成后补发一条 completed 进度，避免节流器里滞留的最后一条
+        # downloading 进度晚于完成状态到达前端，把 100% 进度拉回去
+        if status == "completed":
+            try:
+                row = self._conn.execute(
+                    "SELECT downloaded_bytes, total_bytes FROM task_items WHERE id=?",
+                    (task_item_id,),
+                ).fetchone()
+                done = int(row["downloaded_bytes"]) if row and row["downloaded_bytes"] else 0
+                tot = int(row["total_bytes"]) if row and row["total_bytes"] else 0
+                self._progress_reporter.update(
+                    task_item_id, done or 1, tot or done or 1, status="completed"
+                )
+            except Exception as exc:
+                logger.debug("发送完成进度回调失败（已忽略）: %s", exc)
 
     # === 重试判断 ===
 
@@ -444,9 +497,8 @@ class Downloader:
         Returns:
             规范化后的最终文件绝对路径字符串
         """
-        if final_path.exists():
-            final_path.unlink()
-        part_path.rename(final_path)
+        # os.replace 原子覆盖目标文件，避免先删目标再重命名中途失败丢旧文件
+        part_path.replace(final_path)
         # 规范化路径：转换为绝对路径并统一正斜杠，解决 Windows 路径问题
         return os.path.normpath(os.path.abspath(str(final_path)))
 
@@ -538,20 +590,22 @@ class Downloader:
             规范化后的最终文件绝对路径字符串
         """
         final_path.parent.mkdir(parents=True, exist_ok=True)
-        if final_path.exists():
-            final_path.unlink()
-        with open(final_path, "wb") as out:
-            for part_path in part_paths:
-                with open(part_path, "rb") as part:
-                    while True:
-                        chunk = part.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-        # 删除临时分片文件
+        merged_tmp = Path(str(final_path) + ".merging")
+        try:
+            with open(merged_tmp, "wb") as out:
+                for part_path in part_paths:
+                    with open(part_path, "rb") as part:
+                        while True:
+                            chunk = part.read(CHUNK_SIZE * 16)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+            merged_tmp.replace(final_path)
+        finally:
+            _safe_unlink(merged_tmp)
+        # 删除临时分片文件（删除失败不影响已合并好的成品）
         for part_path in part_paths:
-            if part_path.exists():
-                part_path.unlink()
+            _safe_unlink(part_path)
         return os.path.normpath(os.path.abspath(str(final_path)))
 
     async def _download_segmented(
@@ -589,11 +643,30 @@ class Downloader:
         segments = self._calculate_segments(total_bytes)
         segment_count = len(segments)
         part_paths = [Path(str(final_path) + f".part.{i}") for i in range(segment_count)]
-        segment_progress = [0] * segment_count
+        # 断点续传：以磁盘上已有 .part.{i} 字节作为初始进度，避免从 0 重算导致进度回跳
+        segment_progress: list[int] = []
+        for pp, (start, end) in zip(part_paths, segments, strict=True):
+            size = pp.stat().st_size if pp.exists() else 0
+            segment_progress.append(min(max(size, 0), end - start + 1))
+
+        def actual_downloaded() -> int:
+            total = 0
+            for pp in part_paths:
+                try:
+                    if pp.exists():
+                        total += pp.stat().st_size
+                except OSError:
+                    continue
+            return min(total, total_bytes)
+
+        # 初始进度先同步一次（本地已有部分直接展示真实进度）
+        initial_done = sum(segment_progress)
+        if initial_done > 0 and report_progress:
+            self._progress_reporter.update(task_item.id, initial_done, total_bytes)
 
         # 进度聚合与持久化
         last_persist_time = time.monotonic()
-        last_persist_bytes = 0
+        last_persist_bytes = initial_done
 
         def make_chunk_callback(idx: int) -> Callable[[int], None]:
             def callback(chunk_bytes: int) -> None:
@@ -635,16 +708,14 @@ class Downloader:
             # 检查结果
             for i, result in enumerate(results):
                 if isinstance(result, ValueError):
-                    # 服务端不支持 byte-range，回退到单流下载
+                    # 服务端不支持 byte-range，回退到单流下载（清理分片临时文件，避免下次再走分片）
                     logger.warning(
                         "分片 %d 返回 200，回退到单流下载 task_item id=%s",
                         i,
                         task_item.id,
                     )
-                    # 清理已下载的分片文件
                     for pp in part_paths:
-                        if pp.exists():
-                            pp.unlink()
+                        _safe_unlink(pp)
                     return DownloadResult(
                         success=False,
                         error="FALLBACK_TO_SINGLE_STREAM",
@@ -652,32 +723,37 @@ class Downloader:
                 if isinstance(result, BaseException):
                     if isinstance(result, asyncio.CancelledError):
                         raise
-                    reason = f"分片 {i} 下载失败: {result}"
+                    # 保留已下载分片，供下次重试/恢复断点续传，不再整段删除重下
+                    self._persist_progress(task_item.id, actual_downloaded(), total_bytes)
+                    reason = f"分片下载失败：{_friendly_download_error(result)}"
                     self._mark_status(task_item.id, "failed", fail_reason=reason)
-                    # 清理已下载的分片文件
-                    for pp in part_paths:
-                        if pp.exists():
-                            pp.unlink()
                     return DownloadResult(success=False, error=reason)
 
-            # 所有分片完成 → 合并
-            final_str = self._merge_segments(part_paths, final_path)
-            self._mark_status(task_item.id, "completed", local_path=final_str)
-            # 最终持久化一次
+            # 所有分片完成 → 放到线程中合并，避免大文件同步拷贝阻塞事件循环
+            final_str = await asyncio.to_thread(self._merge_segments, part_paths, final_path)
             self._persist_progress(task_item.id, total_bytes, total_bytes)
+            self._mark_status(task_item.id, "completed", local_path=final_str)
             logger.info("分片下载完成 task_item id=%s path=%s", task_item.id, final_str)
             return DownloadResult(success=True, local_path=final_str)
 
         except asyncio.CancelledError:
-            # 暂停/取消：持久化进度，保留 .part 文件
-            total_downloaded = sum(segment_progress)
-            self._persist_progress(task_item.id, total_downloaded, total_bytes)
+            # 暂停/取消：以磁盘实际字节持久化进度，保留 .part 文件
+            done = actual_downloaded()
+            self._persist_progress(task_item.id, done, total_bytes)
             logger.info(
                 "分片下载被取消 task_item id=%s 已保存进度 %d bytes",
                 task_item.id,
-                total_downloaded,
+                done,
             )
             raise
+        except BaseException as exc:
+            # 兜底接住非 Exception 异常（如外部拦截器抛出的 SystemExit），
+            # 绝不让单个下载任务把事件循环或整个后端服务搞挂
+            logger.exception("分片下载异常中断 task_item id=%s", task_item.id)
+            self._persist_progress(task_item.id, actual_downloaded(), total_bytes)
+            reason = f"下载中断：{_friendly_download_error(exc)}"
+            self._mark_status(task_item.id, "failed", fail_reason=reason)
+            return DownloadResult(success=False, error=reason)
 
     # === 下载主流程 ===
 
@@ -755,7 +831,7 @@ class Downloader:
             # 1) 解析阶段已有的带水印回退地址
             fallback = task_item.fallback_url
             if fallback and fallback != task_item.url:
-                self._get_part_path(final_path).unlink(missing_ok=True)
+                _safe_unlink(self._get_part_path(final_path))
                 fallback_result = await self._download_single_file(
                     task_item, fallback, final_path, mark_status=False
                 )
@@ -769,12 +845,12 @@ class Downloader:
             refreshed = await self._reparse_video_urls(task_item)
             if refreshed is not None:
                 new_url, new_fallback = refreshed
-                self._get_part_path(final_path).unlink(missing_ok=True)
+                _safe_unlink(self._get_part_path(final_path))
                 retry_result = await self._download_single_file(
                     task_item, new_url, final_path, mark_status=False
                 )
                 if not retry_result.success and new_fallback and new_fallback != new_url:
-                    self._get_part_path(final_path).unlink(missing_ok=True)
+                    _safe_unlink(self._get_part_path(final_path))
                     retry_result = await self._download_single_file(
                         task_item, new_fallback, final_path, mark_status=False
                     )
@@ -1122,7 +1198,7 @@ class Downloader:
         # 清理可能存在的旧临时文件
         for tmp in (video_part, audio_part):
             if tmp.exists():
-                tmp.unlink()
+                _safe_unlink(tmp)
 
         try:
             # 并发下载两条流（不单独标记完成状态，由合并后统一标记）
@@ -1178,7 +1254,7 @@ class Downloader:
             # 暂停/取消：清理临时文件后重抛（进度已由子下载持久化）
             for tmp in (video_part, audio_part):
                 if tmp.exists():
-                    tmp.unlink()
+                    _safe_unlink(tmp)
             raise
         except (httpx.HTTPError, OSError) as e:
             reason = f"DASH 下载失败: {e}"
@@ -1192,7 +1268,7 @@ class Downloader:
             # 清理临时流文件
             for tmp in (video_part, audio_part):
                 if tmp.exists():
-                    tmp.unlink()
+                    _safe_unlink(tmp)
 
         final_str = os.path.normpath(os.path.abspath(str(final_path)))
         self._mark_status(task_item.id, "completed", local_path=final_str)
@@ -1271,7 +1347,7 @@ class Downloader:
                         # 不把播放列表文本当媒体保存（不重试）。
                         resp_content_type = response.headers.get("Content-Type", "").lower()
                         if any(hint in resp_content_type for hint in _PLAYLIST_CONTENT_TYPE_HINTS):
-                            part_path.unlink(missing_ok=True)
+                            _safe_unlink(part_path)
                             reason = "下载内容为 m3u8/HLS 播放列表（Content-Type）而非媒体文件"
                             if mark_status:
                                 self._mark_status(task_item.id, "failed", fail_reason=reason)
@@ -1354,7 +1430,7 @@ class Downloader:
 
                 except PlaylistContentError as e:
                     # 审计 M13/C1：内容为 HLS 播放列表 → 立即失败（不重试）
-                    part_path.unlink(missing_ok=True)
+                    _safe_unlink(part_path)
                     if mark_status:
                         self._mark_status(task_item.id, "failed", fail_reason=str(e))
                     logger.warning("下载中止（HLS 播放列表）: task_item id=%s %s", task_item.id, e)
@@ -1466,7 +1542,7 @@ class Downloader:
             raise
         except PlaylistContentError:
             # 审计 M13/C1：内容为播放列表 → 清理刚创建的 .part（此时文件句柄已关闭）
-            part_path.unlink(missing_ok=True)
+            _safe_unlink(part_path)
             raise
 
         # 最终持久化一次
@@ -1503,9 +1579,20 @@ class Downloader:
         """
         retry_count = 0
 
+        expected_size = end - start + 1
         while True:
             # 检查 .part 文件是否存在 → 读取已下载字节数（断点续传）
             downloaded = part_path.stat().st_size if part_path.exists() else 0
+            if downloaded >= expected_size:
+                if downloaded == expected_size:
+                    # 该分片已完整下载过，直接跳过，避免发出非法 Range 触发 416
+                    return downloaded
+                # 尺寸异常偏大的残留文件 → 清理重下本段
+                logger.warning(
+                    "分片临时文件尺寸异常 (%s > %s)，重新下载本段", downloaded, expected_size
+                )
+                _safe_unlink(part_path)
+                downloaded = 0
             segment_start = start + downloaded
 
             headers = dict(headers or {})

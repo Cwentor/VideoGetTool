@@ -626,6 +626,52 @@ async def delete_task(task_id: int):
     return {"message": f"任务 {task_id} 已删除"}
 
 
+@router.post("/clear")
+async def clear_except_active():
+    """清空列表中非下载中的记录（仅删数据库记录，不删除本地已下载文件）。
+
+    仅清理 ``completed`` / ``failed`` / ``paused`` 状态的记录；``downloading``、
+    ``processing``（合并中）与 ``pending``（排队中）一律保留，避免调度器队列里
+    的任务在记录删除后继续下载成无人追踪的孤儿文件。
+    """
+    if ctx.task_repo is None or ctx.task_item_repo is None:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    clearable_statuses = ("completed", "failed", "paused")
+    affected_tasks: set[int] = set()
+    cleared_count = 0
+
+    for st in clearable_statuses:
+        for item in ctx.task_item_repo.get_by_status(st):
+            if item.id is None:
+                continue
+            # 查询间隙若调度器已改变状态，重新读库确认仍可清理
+            latest = ctx.task_item_repo.get(item.id)
+            if latest is None or latest.status not in clearable_statuses:
+                continue
+            # 与旧 clear-completed 一致只删数据库行，保留用户本地成品文件
+            ctx.task_item_repo.delete(item.id)
+            affected_tasks.add(item.task_id)
+            cleared_count += 1
+
+    for task_id in affected_tasks:
+        remaining = ctx.task_item_repo.get_by_task(task_id)
+        if not remaining:
+            ctx.task_repo.delete(task_id)
+        else:
+            completed_count = sum(1 for it in remaining if it.status == "completed")
+            ctx.task_repo.update_progress(
+                task_id,
+                completed_items=completed_count,
+                total_items=len(remaining),
+            )
+
+    return {
+        "message": f"已清空 {cleared_count} 条记录（保留下载中任务）",
+        "cleared_count": cleared_count,
+    }
+
+
 @router.post("/clear-completed")
 async def clear_completed():
     """清除所有已完成的任务项及空父任务。"""
@@ -728,64 +774,12 @@ async def export_metadata(format: str = "json", task_id: int | None = None):
 
 @router.post("/verify")
 async def verify_completed_files():
-    """校验所有已完成任务的本地文件是否存在。
+    """手动触发一次已完成文件核对（保留兼容接口，常规核对已由后台自动执行）。
 
-    遍历所有 completed 状态的任务项，检查 local_path 对应的文件是否真实存在于磁盘。
-    若文件不存在，自动将状态重置为 failed（带原因说明）。
-    返回校验结果统计。
-
-    修复说明：
-    - 对 local_path 进行 os.path.normpath + os.path.abspath 规范化，解决 Windows 路径问题
-    - 双重校验：os.path.isfile + os.path.exists + os.path.getsize > 0
-    - 增强日志记录，便于调试
+    同时复用图集目录检查逻辑，避免旧实现把图集目录误判为文件不存在。
     """
     if ctx.task_item_repo is None:
         raise HTTPException(status_code=503, detail="Service not ready")
+    from backend.services.file_reconciler import reconcile_completed_files
 
-    completed_items = ctx.task_item_repo.get_by_status(TaskStatus.COMPLETED.value)
-    missing_items: list[dict] = []
-    verified_count = 0
-
-    for item in completed_items:
-        if item.id is None:
-            continue
-        verified_count += 1
-        if item.local_path:
-            # 路径规范化：统一正斜杠、转为绝对路径
-            normalized_path = os.path.normpath(os.path.abspath(item.local_path))
-            if (
-                os.path.isfile(normalized_path)
-                and os.path.exists(normalized_path)
-                and os.path.getsize(normalized_path) > 0
-            ):
-                continue
-            logger.warning(
-                "文件校验失败: item_id=%s, local_path=%r, normalized=%r, "
-                "isfile=%s, exists=%s, size=%s",
-                item.id,
-                item.local_path,
-                normalized_path,
-                os.path.isfile(normalized_path),
-                os.path.exists(normalized_path),
-                os.path.getsize(normalized_path) if os.path.exists(normalized_path) else "N/A",
-            )
-        # 文件不存在：重置为 failed
-        ctx.task_item_repo.update_status(
-            item.id,
-            TaskItemStatus.FAILED.value,
-            fail_reason="文件不存在（可能已被外部删除）",
-        )
-        missing_items.append(
-            {
-                "id": item.id,
-                "aweme_id": item.aweme_id,
-                "title": item.title,
-                "local_path": item.local_path,
-            }
-        )
-
-    return {
-        "verified_count": verified_count,
-        "missing_count": len(missing_items),
-        "missing_items": missing_items,
-    }
+    return await reconcile_completed_files(broadcast=True)

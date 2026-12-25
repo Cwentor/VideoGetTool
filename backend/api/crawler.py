@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from app.models import now_iso
 from backend.state import ctx
 from crawlers.douyin.models import VideoInfo
-from crawlers.user_home_crawler import HomeFilters
+from crawlers.user_home_crawler import HomeFilters, normalize_date_range
 
 router = APIRouter()
 
@@ -53,11 +53,16 @@ class ParsedURLResponse(BaseModel):
 
 
 class FetchHomeRequest(BaseModel):
-    """主页抓取请求。"""
+    """主页抓取请求。``max_items=0`` 表示不限（自动翻页直到日期下界或无更多数据）。"""
 
     url: str
     max_items: int = 30
     offset: int = 0
+    type_filter: str = "all"
+    date: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    sort_by_publish_time: bool = False
 
 
 class FetchHomeResponse(BaseModel):
@@ -185,16 +190,35 @@ async def fetch_home(req: FetchHomeRequest):
     """抓取用户主页作品列表。"""
     if ctx.user_home_crawler is None or ctx.url_parser is None:
         raise HTTPException(status_code=503, detail="Service not ready")
+    if req.max_items < 0 or req.offset < 0:
+        raise HTTPException(status_code=400, detail="max_items / offset 不能为负数")
+    if req.type_filter not in ("all", "video", "image_set", "long_video"):
+        raise HTTPException(status_code=400, detail="type_filter 参数非法")
+    try:
+        start_date, end_date = normalize_date_range(req.start_date, req.end_date, req.date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"日期参数非法: {exc}") from exc
+
     try:
         parsed_url = await ctx.url_parser.parse(req.url)
         if parsed_url.type != "user_home" or not parsed_url.sec_user_id:
             raise HTTPException(status_code=400, detail="无法从 URL 解析用户主页 ID")
         sec_user_id = parsed_url.sec_user_id
-        filters = HomeFilters(type_filter="all", max_count=req.max_items)
+        target_count = req.max_items + req.offset if req.max_items > 0 else 0
+        filters = HomeFilters(
+            type_filter=req.type_filter,
+            max_count=target_count,
+            start_date=start_date,
+            end_date=end_date,
+        )
         cookie = _active_cookie()
-        items: list[ParsedURLResponse] = []
+        collected: list[ParsedURLResponse] = []
+        seen_ids: set[str] = set()
         async for post in ctx.user_home_crawler.fetch_user_posts(sec_user_id, filters, cookie):
-            items.append(
+            if post.aweme_id in seen_ids:
+                continue
+            seen_ids.add(post.aweme_id)
+            collected.append(
                 ParsedURLResponse(
                     url=f"https://www.douyin.com/video/{post.aweme_id}",
                     title=post.title,
@@ -208,11 +232,19 @@ async def fetch_home(req: FetchHomeRequest):
                     publish_time=post.create_time,
                 )
             )
-            if len(items) >= req.max_items:
+            if target_count > 0 and len(collected) >= target_count:
                 break
+        # 开启 sort_by_publish_time 或带日期筛选时按发布日期从新到旧排序；
+        # 默认不带日期参数保持原页面顺序以兼容旧调用方
+        if req.sort_by_publish_time or start_date or end_date:
+            collected.sort(key=lambda it: it.publish_time or "", reverse=True)
+        has_more = target_count > 0 and len(collected) >= target_count
+        items = collected[req.offset :]
+        if req.max_items > 0:
+            items = items[: req.max_items]
         return FetchHomeResponse(
             items=items,
-            has_more=len(items) >= req.max_items,
+            has_more=has_more,
             total=len(items),
         )
     except HTTPException:

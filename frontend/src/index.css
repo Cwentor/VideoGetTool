@@ -75,6 +75,14 @@
   -webkit-backdrop-filter: blur(12px) saturate(1.4);
   border: 1px solid rgba(124, 58, 237, 0.10);
 }
+/* 设置面板嵌入区与外层标题之间的淡蓝分隔线 */
+.subcard-divider {
+  border-top-color: #bfdbfe;
+}
+.dark .subcard-divider {
+  border-top-color: rgba(147, 197, 253, 0.38);
+}
+
 .dark .glass-surface {
   border-color: rgba(179, 136, 255, 0.12);
 }

@@ -15,16 +15,25 @@ export function proxyImageUrl(url?: string | null): string {
   return API_BASE + "/covers?url=" + encodeURIComponent(url);
 }
 
+import { toUserMessage } from "./errorMessage";
+
 /** 通用请求包装 */
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const url = `${API_BASE}${path}`;
-  const res = await fetch(url, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...options?.headers },
+    });
+  } catch (err) {
+    throw new Error(toUserMessage(err, "无法连接本地后端服务，请确认程序已启动后重试"));
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    throw new Error(
+      toUserMessage(`HTTP ${res.status}: ${text}`, `请求失败（HTTP ${res.status}），请稍后重试`),
+    );
   }
   return res.json() as Promise<T>;
 }
@@ -156,12 +165,8 @@ export async function deleteTask(taskId: number): Promise<{ message: string }> {
   return request(`/download/tasks/${taskId}`, { method: "DELETE" });
 }
 
-export async function clearCompleted(): Promise<{ message: string }> {
-  return request("/download/clear-completed", { method: "POST" });
-}
-
-export async function verifyCompletedFiles(): Promise<{ verified_count: number; missing_count: number; missing_items: { id: number; aweme_id: string | null; title: string | null; local_path: string | null }[] }> {
-  return request("/download/verify", { method: "POST" });
+export async function clearTaskList(): Promise<{ message: string; cleared_count: number }> {
+  return request("/download/clear", { method: "POST" });
 }
 
 // ============ 爬虫 API ============
@@ -193,10 +198,17 @@ export interface ParseResult {
 export async function exportMetadata(format: "json" | "csv", taskId?: number): Promise<Blob> {
   const query = new URLSearchParams({ format });
   if (taskId !== undefined) query.set("task_id", String(taskId));
-  const res = await fetch(`${API_BASE}/download/export?${query.toString()}`);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/download/export?${query.toString()}`);
+  } catch (err) {
+    throw new Error(toUserMessage(err, "无法连接本地后端服务，导出失败"));
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    throw new Error(
+      toUserMessage(`HTTP ${res.status}: ${text}`, `导出失败（HTTP ${res.status}）`),
+    );
   }
   return res.blob();
 }
@@ -211,10 +223,17 @@ export async function parseUrls(urls: string[]): Promise<ParseResult[]> {
 export async function fetchHome(
   url: string,
   maxItems: number = 50,
+  options?: {
+    type_filter?: string;
+    date?: string;
+    start_date?: string;
+    end_date?: string;
+    sort_by_publish_time?: boolean;
+  },
 ): Promise<{ items: ParseResult[]; has_more: boolean; total: number | null }> {
   return request("/crawler/fetch-home", {
     method: "POST",
-    body: JSON.stringify({ url, max_items: maxItems, offset: 0 }),
+    body: JSON.stringify({ url, max_items: maxItems, offset: 0, ...options }),
   });
 }
 
@@ -375,6 +394,8 @@ export interface SubscriptionResponse {
   new_count: number;
   created_at: string;
   updated_at: string;
+  start_date: string | null;
+  end_date: string | null;
 }
 
 export interface SubscriptionItemResponse {
@@ -411,6 +432,8 @@ export async function addSubscription(params: {
   name?: string;
   interval_minutes?: number;
   max_items?: number;
+  start_date?: string;
+  end_date?: string;
 }): Promise<SubscriptionResponse> {
   return request("/subscription/add", {
     method: "POST",
@@ -425,6 +448,8 @@ export async function updateSubscription(
     interval_minutes?: number;
     max_items?: number;
     enabled?: number;
+    start_date?: string | null;
+    end_date?: string | null;
   },
 ): Promise<SubscriptionResponse> {
   return request(`/subscription/${subId}/update`, {
@@ -444,15 +469,44 @@ export async function scanSubscription(subId: number): Promise<ScanResultRespons
 export async function fetchSubscriptionItems(
   subId: number,
   status?: string,
+  options?: { limit?: number; start_date?: string; end_date?: string },
 ): Promise<SubscriptionItemResponse[]> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  return request(`/subscription/${subId}/items${query}`);
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.start_date) params.set("start_date", options.start_date);
+  if (options?.end_date) params.set("end_date", options.end_date);
+  const qs = params.toString();
+  return request(`/subscription/${subId}/items${qs ? `?${qs}` : ""}`);
 }
 
 export async function acceptSubscriptionItem(
   itemId: number,
+  force = false,
 ): Promise<{ message: string; task_id: number; item_id: number }> {
-  return request(`/subscription/items/${itemId}/accept`, { method: "POST" });
+  return request(`/subscription/items/${itemId}/accept${force ? "?force=true" : ""}`, {
+    method: "POST",
+  });
+}
+
+export async function batchSubscriptionItems(
+  itemIds: number[],
+  action: "accept" | "skip",
+): Promise<{ message: string; queued: number; count: number; task_id: number }> {
+  return request("/subscription/items/batch", {
+    method: "POST",
+    body: JSON.stringify({ item_ids: itemIds, action }),
+  });
+}
+
+export async function collectSubscriptionItems(
+  subId: number,
+  status: string = "new",
+): Promise<{ message: string; queued: number; task_id: number; scan_status: string; scan_error: string | null }> {
+  return request(
+    `/subscription/${subId}/items/collect?status=${encodeURIComponent(status)}`,
+    { method: "POST" },
+  );
 }
 
 export async function skipSubscriptionItem(

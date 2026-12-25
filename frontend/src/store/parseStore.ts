@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import * as api from "../lib/api";
+import { toUserMessage } from "../lib/errorMessage";
 
 /** 前端展示用的解析结果项 */
 export interface ParsedResult {
@@ -97,7 +98,7 @@ parseUrls: async (urls: string[]) => {
           itemVideoUrls: r.item_video_urls || undefined,
           itemTypes: r.item_types || undefined,
           publishedAt: r.publish_time || undefined,
-          error: r.error || undefined,
+          error: r.error ? toUserMessage(r.error, "链接解析失败，请检查链接是否有效") : undefined,
         }));
 	        return {
 	          // 追加模式：按输入顺序排列表格，新结果追加在底部
@@ -107,7 +108,7 @@ parseUrls: async (urls: string[]) => {
 	      });
 	    } catch (e) {
 	      set({
-	        batchError: e instanceof Error ? e.message : "解析失败",
+	        batchError: toUserMessage(e, "解析失败，请稍后重试"),
 	        batchLoading: false,
 	      });
 	    }
@@ -146,7 +147,7 @@ parseUrls: async (urls: string[]) => {
             itemVideoUrls: r.item_video_urls || undefined,
             itemTypes: r.item_types || undefined,
             publishedAt: r.publish_time || undefined,
-            error: r.error || undefined,
+            error: r.error ? toUserMessage(r.error, "链接解析失败，请检查链接是否有效") : undefined,
           };
         });
         const nextRetrying = new Set(state.retryingItems);
@@ -158,7 +159,7 @@ parseUrls: async (urls: string[]) => {
         const nextRetrying = new Set(state.retryingItems);
         retrying.forEach((i) => nextRetrying.delete(i));
         return {
-          batchError: e instanceof Error ? e.message : "重试失败",
+          batchError: toUserMessage(e, "重试解析失败，请稍后重试"),
           retryingItems: nextRetrying,
         };
       });
@@ -208,7 +209,7 @@ fetchHome: async (url: string, maxItems = 50) => {
 	      });
 	    } catch (e) {
       set({
-        profileError: e instanceof Error ? e.message : "抓取失败",
+        profileError: toUserMessage(e, "主页抓取失败，请稍后重试"),
         profileLoading: false,
       });
     }

@@ -268,3 +268,140 @@ class TestScanAndItems:
         assert response.status_code == 200
         assert response.json()["count"] == 2
         assert ctx.subscription_repo.count_new_items(sub_id) == 0
+
+
+class TestSubscriptionRecollect:
+    """已处理作品重新下载与按筛选批量入队测试。"""
+
+    def _setup_mocks(self) -> None:
+        ctx.task_repo = MagicMock()
+        ctx.task_item_repo = MagicMock()
+        ctx.config_repo = MagicMock()
+        ctx.config_repo.get.return_value = None
+        ctx.cookie_repo = MagicMock()
+        ctx.cookie_repo.get_valid.return_value = None
+
+    def _create_with_items(self, api_client: TestClient) -> tuple[int, list[int]]:
+        home_url = "https://www.douyin.com/user/MS4wLjABAAAA-test"
+        ctx.url_parser.parse.return_value = _home_parsed(home_url, "MS4wLjABAAAA-test")
+        sub_id = api_client.post("/api/subscription/add", json={"url": home_url}).json()["id"]
+        ids = []
+        for aweme, st in (
+            ("aw-new", SubscriptionItemStatus.NEW.value),
+            ("aw-acc", SubscriptionItemStatus.ACCEPTED.value),
+            ("aw-skip", SubscriptionItemStatus.SKIPPED.value),
+        ):
+            ids.append(
+                ctx.subscription_repo.add_item(
+                    SubscriptionItem(
+                        id=None,
+                        subscription_id=sub_id,
+                        aweme_id=aweme,
+                        url=f"https://www.douyin.com/video/{aweme}",
+                        title=aweme,
+                        author="作者",
+                        type="video",
+                        status=st,
+                    )
+                )
+            )
+        return sub_id, ids
+
+    def test_accept_force_redownloads_processed_item(self, api_client: TestClient) -> None:
+        sub_id, ids = self._create_with_items(api_client)
+        self._setup_mocks()
+        # 不带 force 仍按原契约拒绝
+        assert api_client.post(f"/api/subscription/items/{ids[1]}/accept").status_code == 400
+        # force=true 允许重新入队已入队作品
+        resp = api_client.post(f"/api/subscription/items/{ids[1]}/accept?force=true")
+        assert resp.status_code == 200
+        assert (
+            ctx.subscription_repo.get_item(ids[1]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+        # 跳过项也可重新下载
+        resp2 = api_client.post(f"/api/subscription/items/{ids[2]}/accept?force=true")
+        assert resp2.status_code == 200
+        assert (
+            ctx.subscription_repo.get_item(ids[2]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+        assert sub_id > 0
+
+    def test_collect_by_status_filter(self, api_client: TestClient) -> None:
+        sub_id, ids = self._create_with_items(api_client)
+        self._setup_mocks()
+        # 只入队已跳过项
+        resp = api_client.post(
+            f"/api/subscription/{sub_id}/items/collect", params={"status": "skipped"}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["queued"] == 1
+        assert ctx.subscription_repo.get_item(ids[0]).status == SubscriptionItemStatus.NEW.value
+        assert (
+            ctx.subscription_repo.get_item(ids[2]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+
+        # all 入队剩余全部（new + accepted + skipped = 3）
+        resp_all = api_client.post(
+            f"/api/subscription/{sub_id}/items/collect", params={"status": "all"}
+        )
+        assert resp_all.status_code == 200
+        assert resp_all.json()["queued"] == 3
+        assert (
+            ctx.subscription_repo.get_item(ids[0]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+
+    def test_batch_accept_single_task_and_skip(self, api_client: TestClient, monkeypatch) -> None:
+        sub_id, ids = self._create_with_items(api_client)
+        calls = []
+
+        async def fake_enqueue(**kwargs):
+            calls.append(kwargs)
+            return 888
+
+        monkeypatch.setattr("backend.api.download.enqueue_download_items", fake_enqueue)
+        resp = api_client.post(
+            "/api/subscription/items/batch",
+            json={"item_ids": [ids[0], ids[1], ids[0]], "action": "accept"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["queued"] == 2
+        assert resp.json()["task_id"] == 888
+        # 合并为一次入队调用（单个下载任务），且 item_ids 已去重
+        assert len(calls) == 1
+        assert len(calls[0]["items"]) == 2
+        assert (
+            ctx.subscription_repo.get_item(ids[0]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+        assert (
+            ctx.subscription_repo.get_item(ids[1]).status
+            == SubscriptionItemStatus.ACCEPTED.value
+        )
+
+        # 批量跳过
+        r2 = api_client.post(
+            "/api/subscription/items/batch",
+            json={"item_ids": [ids[2]], "action": "skip"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["count"] == 1
+        assert ctx.subscription_repo.get_item(ids[2]).status == SubscriptionItemStatus.SKIPPED.value
+
+        # 非法 action
+        r3 = api_client.post(
+            "/api/subscription/items/batch",
+            json={"item_ids": [ids[0]], "action": "bogus"},
+        )
+        assert r3.status_code == 400
+        assert sub_id > 0
+
+    def test_collect_invalid_status_400(self, api_client: TestClient) -> None:
+        sub_id, _ = self._create_with_items(api_client)
+        resp = api_client.post(
+            f"/api/subscription/{sub_id}/items/collect", params={"status": "bogus"}
+        )
+        assert resp.status_code == 400

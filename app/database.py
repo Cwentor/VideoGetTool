@@ -22,7 +22,8 @@ from app.models import now_iso
 # === Schema 版本 ===
 # v5（v0.4.1）：新增 subscriptions / subscription_items 两张订阅模式表
 # v6（v0.5.0）：task_items 新增 fallback_url / output_dir 列
-SCHEMA_VERSION: int = 6
+# v7（主页抓取增强）：subscriptions 新增 start_date / end_date 列，旧默认上限 30 迁移为 0（不限）
+SCHEMA_VERSION: int = 7
 
 # === 建表 SQL（与设计文档 4.1 节完全一致）===
 CREATE_TASKS_SQL = """
@@ -132,7 +133,9 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     last_scan_status TEXT DEFAULT '',
     last_scan_error TEXT,
     created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    start_date      TEXT,
+    end_date        TEXT
 )
 """
 
@@ -313,6 +316,20 @@ def _migrate_v5_to_v6(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS[6] = _migrate_v5_to_v6
+
+
+def _migrate_v6_to_v7(conn: sqlite3.Connection) -> None:
+    """v6 → v7：subscriptions 新增日期筛选列，并将旧默认单次上限 30 放开为 0（不限）。
+
+    幂等：列存在性检查后 ALTER TABLE，UPDATE 仅命中 max_items=30 的旧默认值。
+    """
+    for col in ("start_date", "end_date"):
+        if not _column_exists(conn, "subscriptions", col):
+            conn.execute(f"ALTER TABLE subscriptions ADD COLUMN {col} TEXT")
+    conn.execute("UPDATE subscriptions SET max_items = 0 WHERE max_items = 30")
+
+
+MIGRATIONS[7] = _migrate_v6_to_v7
 
 
 def get_connection(db_path: Path | str | None = None) -> sqlite3.Connection:
