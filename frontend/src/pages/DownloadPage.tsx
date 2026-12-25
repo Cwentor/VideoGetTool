@@ -6,6 +6,7 @@ import { TaskItem } from "../components/app/TaskItem";
 import { useTaskStore } from "../store/taskStore";
 import { useWebSocket } from "../hooks/useWebSocket";
 import { useToastStore } from "../store/toastStore";
+import { toUserMessage } from "../lib/errorMessage";
 import { useUiInputStore } from "../store/uiInputStore";
 import * as api from "../lib/api";
 import type { WsMessage } from "../hooks/useWebSocket";
@@ -17,7 +18,7 @@ export default function DownloadPage() {
   const { downloadSearch: search, setDownloadSearch: setSearch } = useUiInputStore();
   const {
     items, loading, error,
-    loadTasks, applyProgressUpdate,
+    loadTasks, applyProgressUpdate, applyTerminalEvent,
     pauseItem, resumeItem, retryItem, retryAllFailed, pauseAll, resumeAll, clearCompleted,
     verifyFiles,
   } = useTaskStore();
@@ -29,7 +30,7 @@ export default function DownloadPage() {
       await api.deleteTaskItem(itemId);
       await loadTasks();
     } catch (e) {
-      addToast("删除失败", "error");
+      addToast(toUserMessage(e, "删除失败，请稍后重试"), "error");
     }
   };
 
@@ -44,7 +45,7 @@ export default function DownloadPage() {
       URL.revokeObjectURL(url);
       addToast(`已导出 ${format.toUpperCase()} 元数据`, "success");
     } catch (e) {
-      addToast(e instanceof Error ? e.message : "导出失败", "error");
+      addToast(toUserMessage(e, "导出失败，请稍后重试"), "error");
     }
   };
 
@@ -61,9 +62,17 @@ export default function DownloadPage() {
         for (const update of msg.updates) {
           applyProgressUpdate(update);
         }
+      } else if (msg.type === "item_completed" && msg.task_item_id != null) {
+        applyTerminalEvent({ task_item_id: msg.task_item_id, status: "completed" });
+      } else if (msg.type === "item_failed" && msg.task_item_id != null) {
+        applyTerminalEvent({
+          task_item_id: msg.task_item_id,
+          status: "failed",
+          failReason: msg.fail_reason,
+        });
       }
     },
-    [applyProgressUpdate],
+    [applyProgressUpdate, applyTerminalEvent],
   );
 
   const { connected } = useWebSocket(onWsMessage);

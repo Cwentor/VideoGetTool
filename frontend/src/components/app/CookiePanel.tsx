@@ -4,6 +4,7 @@ import { Button } from "../ui/button";
 import { StatusDot } from "../ui/status-dot";
 import { Textarea } from "../ui/textarea";
 import { useToastStore } from "../../store/toastStore";
+import { toUserMessage } from "../../lib/errorMessage";
 import * as api from "../../lib/api";
 
 interface CookieDisplay {
@@ -41,7 +42,7 @@ export default function CookiePanel() {
         })),
       );
     } catch (e) {
-      addToast("加载 Cookie 列表失败", "error");
+      addToast(toUserMessage(e, "加载 Cookie 列表失败"), "error");
     } finally {
       setLoading(false);
     }
@@ -61,7 +62,7 @@ export default function CookiePanel() {
       setShowAddForm(false);
       await loadCookies();
     } catch (e) {
-      addToast(`添加失败: ${e instanceof Error ? e.message : "未知错误"}`, "error");
+      addToast(toUserMessage(e, "添加 Cookie 失败"), "error");
     }
   };
 
@@ -85,10 +86,10 @@ export default function CookiePanel() {
       if (result.is_valid) {
         addToast(`Cookie 测试通过${result.user_nickname ? ` (${result.user_nickname})` : ""}`, "success");
       } else {
-        addToast(`Cookie 无效: ${result.error_message}`, "warning");
+        addToast(toUserMessage(result.error_message, "Cookie 无效或已过期，请重新获取后填写"), "warning");
       }
     } catch (e) {
-      addToast("测试失败", "error");
+      addToast(toUserMessage(e, "Cookie 测试失败，请稍后重试"), "error");
       setCookies((prev) =>
         prev.map((c) => (c.id === cookieId ? { ...c, testing: false } : c)),
       );
@@ -114,7 +115,7 @@ export default function CookiePanel() {
       addToast("Cookie 已删除", "success");
       await loadCookies();
     } catch (e) {
-      addToast("删除失败", "error");
+      addToast(toUserMessage(e, "删除 Cookie 失败"), "error");
     }
   };
 

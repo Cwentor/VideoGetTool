@@ -20,6 +20,7 @@ import { usePanelStore } from "../../store/panelStore";
 import { pickDirectory, openExternal, getAppVersion } from "../../lib/tauri";
 import * as api from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { toUserMessage } from "../../lib/errorMessage";
 
 // ─── 卡片折叠项组件 ───────────────────────────────────────────
 
@@ -98,7 +99,7 @@ export default function SettingsPanel() {
       setSoundVolume(cfg.sound_volume);
       setCustomSoundUrl(cfg.custom_sound_url ?? "");
     } catch (e) {
-      addToast("加载配置失败", "error");
+      addToast(toUserMessage(e, "加载配置失败"), "error");
     } finally {
       setLoading(false);
     }
@@ -116,7 +117,7 @@ export default function SettingsPanel() {
       setConfig({ ...config, concurrency });
       addToast("并发数已更新", "success");
     } catch (e) {
-      addToast("保存失败", "error");
+      addToast(toUserMessage(e, "保存配置失败"), "error");
     } finally {
       setSaving(false);
     }
@@ -129,8 +130,8 @@ export default function SettingsPanel() {
         await api.updateConfig({ download_dir: dir });
         setConfig({ ...config, download_dir: dir });
         addToast("下载目录已更新", "success");
-      } catch {
-        addToast("保存目录失败", "error");
+      } catch (e) {
+        addToast(toUserMessage(e, "保存下载目录失败"), "error");
       }
     }
   };
@@ -156,7 +157,7 @@ export default function SettingsPanel() {
       });
       addToast("通知设置已保存", "success");
     } catch (e) {
-      addToast("保存通知设置失败", "error");
+      addToast(toUserMessage(e, "保存通知设置失败"), "error");
     } finally {
       setSavingNotify(false);
     }
@@ -446,8 +447,8 @@ export default function SettingsPanel() {
                     await api.resetConfig();
                     addToast("配置已重置", "success");
                     await loadConfig();
-                  } catch {
-                    addToast("重置配置失败", "error");
+                  } catch (e) {
+                    addToast(toUserMessage(e, "重置配置失败"), "error");
                   }
                 }
               }}

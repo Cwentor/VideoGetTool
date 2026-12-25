@@ -183,37 +183,48 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception:
             log.exception("广播 task_failed 消息失败")
 
+    # 进度广播串行链：保证后生成的进度消息一定在前一批之后发出，避免并发 task 乱序导致前端进度回跳
+    _progress_send_chain: list[asyncio.Task | None] = [None]
+
+    async def _send_progress_ordered(prev: asyncio.Task | None, payload: dict) -> None:
+        if prev is not None:
+            with contextlib.suppress(Exception):
+                await prev
+        try:
+            await ws_router.manager.broadcast(payload)
+        except Exception:
+            log.exception("广播进度消息失败")
+
     def _on_progress(updates: list) -> None:
-        """进度回调：通过 WebSocket 广播进度更新。"""
+        """进度回调：按产生顺序串行广播进度更新。"""
         if not updates:
             return
         try:
-            asyncio.create_task(
-                ws_router.manager.broadcast(
+            payload = {
+                "type": "progress",
+                "updates": [
                     {
-                        "type": "progress",
-                        "updates": [
-                            {
-                                "task_item_id": update.task_item_id,
-                                "downloaded_bytes": update.downloaded_bytes,
-                                "total_bytes": update.total_bytes,
-                                "progress": (
-                                    100.0
-                                    if update.status == "completed" or update.status == "processing"
-                                    else round(
-                                        (update.downloaded_bytes / max(update.total_bytes, 1))
-                                        * 100,
-                                        1,
-                                    )
-                                ),
-                                "status": update.status,
-                            }
-                            for update in updates
-                        ],
-                        "timestamp": datetime.now().isoformat(),
+                        "task_item_id": update.task_item_id,
+                        "downloaded_bytes": update.downloaded_bytes,
+                        "total_bytes": update.total_bytes,
+                        "progress": (
+                            100.0
+                            if update.status == "completed" or update.status == "processing"
+                            else round(
+                                (update.downloaded_bytes / max(update.total_bytes, 1))
+                                * 100,
+                                1,
+                            )
+                        ),
+                        "status": update.status,
                     }
-                )
-            )
+                    for update in updates
+                ],
+                "timestamp": datetime.now().isoformat(),
+            }
+            prev = _progress_send_chain[0]
+            task = asyncio.create_task(_send_progress_ordered(prev, payload))
+            _progress_send_chain[0] = task
         except Exception:
             log.exception("广播进度消息失败")
 

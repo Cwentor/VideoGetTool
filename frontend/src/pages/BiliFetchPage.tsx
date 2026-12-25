@@ -8,6 +8,7 @@ import { cn } from "../lib/utils";
 import { HeroSection, HeroActions, HeroChip, HeroTextarea, ParseButton } from "../components/app/Hero";
 import * as api from "../lib/api";
 import { useToastStore } from "../store/toastStore";
+import { toUserMessage } from "../lib/errorMessage";
 
 /** Unix 秒 → 短格式展示（YYYY-MM-DD） */
 function formatUnix(ts: number | undefined): string {
@@ -149,7 +150,7 @@ export default function BiliFetchPage() {
       }
       setCookieInput("");
     } catch (e) {
-      addToast("保存失败: " + (e instanceof Error ? e.message : "未知错误"), "error");
+      addToast(toUserMessage(e, "保存 B 站 Cookie 失败"), "error");
     } finally {
       setCookieBusy(false);
     }
@@ -169,10 +170,10 @@ export default function BiliFetchPage() {
       if (res.valid) {
         addToast("Cookie 有效（" + (res.nickname || "已登录") + "）", "success");
       } else {
-        addToast("Cookie 无效: " + res.message, "warning");
+        addToast(toUserMessage(res.message, "B 站 Cookie 无效或已过期"), "warning");
       }
     } catch (e) {
-      addToast("测试失败: " + (e instanceof Error ? e.message : "未知错误"), "error");
+      addToast(toUserMessage(e, "B 站 Cookie 测试失败"), "error");
     } finally {
       setCookieBusy(false);
     }
@@ -188,7 +189,7 @@ export default function BiliFetchPage() {
       setCookieInput("");
       addToast("B 站 Cookie 已清除，下载将回到 720P", "success");
     } catch (e) {
-      addToast("清除失败: " + (e instanceof Error ? e.message : "未知错误"), "error");
+      addToast(toUserMessage(e, "清除 B 站 Cookie 失败"), "error");
     } finally {
       setCookieBusy(false);
     }
@@ -218,7 +219,7 @@ export default function BiliFetchPage() {
         viewCount: r.view_count,
         publishTime: r.publish_time,
         mid: r.mid,
-        error: r.error,
+        error: r.error ? toUserMessage(r.error, "B 站链接解析失败") : undefined,
         // 多 P 默认全选；把默认选择显式存为全部 cid，空数组表示用户全部取消选择
         selectedPages: r.pages && r.pages.length > 0 ? r.pages.map((p) => p.cid) : null,
       }));
@@ -238,7 +239,7 @@ export default function BiliFetchPage() {
         addToast(`解析完成：${mapped.length} 条`, "success");
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "解析失败");
+      setError(toUserMessage(e, "B 站解析失败，请稍后重试"));
     } finally {
       setLoading(false);
     }
@@ -388,7 +389,7 @@ export default function BiliFetchPage() {
             }
           } catch (e) {
             failedPages += 1;
-            addToast(`${item.title} P${page.page} 获取播放流失败: ${e instanceof Error ? e.message : e}`, "error");
+            addToast(`${item.title} P${page.page} 获取播放流失败：${toUserMessage(e, "获取播放流失败")}`, "error");
           }
         }
         // 仅当该条目的所有目标分 P 都成功入队时移除；部分失败项保留以便重试
@@ -418,7 +419,7 @@ export default function BiliFetchPage() {
         });
       }
     } catch (e) {
-      addToast(e instanceof Error ? e.message : "下载入队失败", "error");
+      addToast(toUserMessage(e, "下载入队失败"), "error");
     } finally {
       setDownloading(false);
     }

@@ -15,16 +15,25 @@ export function proxyImageUrl(url?: string | null): string {
   return API_BASE + "/covers?url=" + encodeURIComponent(url);
 }
 
+import { toUserMessage } from "./errorMessage";
+
 /** 通用请求包装 */
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const url = `${API_BASE}${path}`;
-  const res = await fetch(url, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...options?.headers },
+    });
+  } catch (err) {
+    throw new Error(toUserMessage(err, "无法连接本地后端服务，请确认程序已启动后重试"));
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    throw new Error(
+      toUserMessage(`HTTP ${res.status}: ${text}`, `请求失败（HTTP ${res.status}），请稍后重试`),
+    );
   }
   return res.json() as Promise<T>;
 }
@@ -193,10 +202,17 @@ export interface ParseResult {
 export async function exportMetadata(format: "json" | "csv", taskId?: number): Promise<Blob> {
   const query = new URLSearchParams({ format });
   if (taskId !== undefined) query.set("task_id", String(taskId));
-  const res = await fetch(`${API_BASE}/download/export?${query.toString()}`);
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/download/export?${query.toString()}`);
+  } catch (err) {
+    throw new Error(toUserMessage(err, "无法连接本地后端服务，导出失败"));
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    throw new Error(
+      toUserMessage(`HTTP ${res.status}: ${text}`, `导出失败（HTTP ${res.status}）`),
+    );
   }
   return res.blob();
 }

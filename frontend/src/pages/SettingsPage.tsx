@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 import { useToastStore } from "../store/toastStore";
 import { pickDirectory, openExternal } from "../lib/tauri";
 import * as api from "../lib/api";
+import { toUserMessage } from "../lib/errorMessage";
 
 export default function SettingsPage() {
   const [config, setConfig] = useState<api.ConfigResponse | null>(null);
@@ -19,7 +20,7 @@ export default function SettingsPage() {
       setConfig(cfg);
       setConcurrency(cfg.concurrency);
     } catch (e) {
-      addToast("加载配置失败", "error");
+      addToast(toUserMessage(e, "加载配置失败"), "error");
     } finally {
       setLoading(false);
     }
@@ -37,7 +38,7 @@ export default function SettingsPage() {
       setConfig({ ...config, concurrency });
       addToast("并发数已更新", "success");
     } catch (e) {
-      addToast("保存失败", "error");
+      addToast(toUserMessage(e, "保存配置失败"), "error");
     } finally {
       setSaving(false);
     }
@@ -50,8 +51,8 @@ export default function SettingsPage() {
         await api.updateConfig({ download_dir: dir });
         setConfig({ ...config, download_dir: dir });
         addToast("下载目录已更新", "success");
-      } catch {
-        addToast("保存目录失败", "error");
+      } catch (e) {
+        addToast(toUserMessage(e, "保存目录失败"), "error");
       }
     }
   };

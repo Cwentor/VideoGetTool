@@ -3,6 +3,8 @@
 import { create } from "zustand";
 import type { TaskItemResponse } from "../lib/api";
 import * as api from "../lib/api";
+import { toUserMessage } from "../lib/errorMessage";
+import { useToastStore } from "./toastStore";
 
 /** 前端展示用的任务项 */
 export interface DisplayTask {
@@ -36,10 +38,10 @@ function mapTaskItem(item: TaskItemResponse): DisplayTask {
     imageCount: 0,
     coverUrl: item.cover_url || "",
     status: item.status as api.TaskStatus,
-    progress: item.progress,
+    progress: item.status === "completed" ? 100 : item.progress,
     downloadedBytes: item.downloaded_bytes,
     totalBytes: item.total_bytes,
-    failReason: item.fail_reason ?? undefined,
+    failReason: item.fail_reason ? toUserMessage(item.fail_reason, "下载失败，请重新执行") : undefined,
     localPath: item.local_path ?? undefined,
     createdAt: "",
   };
@@ -61,6 +63,8 @@ interface TaskStore {
   loadTasks: () => Promise<void>;
   /** 应用 WebSocket 进度更新 */
   applyProgressUpdate: (update: { task_item_id: number; progress: number; status: string; downloaded_bytes: number; total_bytes: number }) => void;
+  /** 应用单项完成/失败终态事件 */
+  applyTerminalEvent: (update: { task_item_id: number; status: string; failReason?: string }) => void;
   /** 暂停单项 */
   pauseItem: (itemId: number) => Promise<void>;
   /** 恢复单项 */
@@ -79,6 +83,14 @@ interface TaskStore {
   verifyFiles: () => Promise<{ missing_count: number }>;
 }
 
+/** 单飞锁：避免轮询/手动刷新并发叠加发起大量串行请求 */
+let loadInFlight: Promise<void> | null = null;
+
+function notifyActionError(e: unknown, fallback: string) {
+  const msg = toUserMessage(e, fallback);
+  useToastStore.getState().addToast(msg, "error");
+}
+
 export const useTaskStore = create<TaskStore>((set, get) => ({
   items: [],
   tasks: [],
@@ -86,61 +98,120 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
   error: null,
   lastVerifiedAt: null,
 
-	  loadTasks: async () => {
-    set({ loading: true, error: null });
-    try {
-      const tasks = await api.fetchTasks();
-      // 加载每个任务的 items
-      const freshItems: DisplayTask[] = [];
-      for (const task of tasks) {
-        try {
-          const items = await api.fetchTaskItems(task.id);
-          freshItems.push(...items.map(mapTaskItem));
-        } catch {
-          // 单个任务加载失败不阻断整体
-        }
-      }
+  loadTasks: () => {
+    if (loadInFlight) return loadInFlight;
+    const run = (async () => {
+      set({ loading: true });
+      try {
+        const tasks = await api.fetchTasks();
+        // 并发加载各任务 items，避免 20 个任务串行请求耗时过长
+        const groups = await Promise.all(
+          tasks.map((task) =>
+            api.fetchTaskItems(task.id).catch(() => [] as api.TaskItemResponse[]),
+          ),
+        );
+        const freshItems: DisplayTask[] = groups.flat().map(mapTaskItem);
 
-      // 合并：以 API 数据为权威源，保留更高进度/终态的项，避免闪烁与状态回退
-      set((state) => {
-        const existingMap = new Map(state.items.map((i) => [i.id, i]));
-        const merged: DisplayTask[] = freshItems.map((fresh) => {
-          const existing = existingMap.get(fresh.id);
-          if (!existing) return fresh;
-
-          // 已有项是终态（completed/failed）时保留，避免 API 延迟导致状态回退
-          const isTerminal = (s: api.TaskStatus) => s === "completed" || s === "failed";
-          if (isTerminal(existing.status) && !isTerminal(fresh.status)) {
-            return existing;
-          }
-          // 本地进度更高且状态相同，保留本地以免闪烁
-          if (existing.progress > fresh.progress && existing.status === fresh.status) {
-            return existing;
-          }
-          return fresh;
+        set((state) => {
+          const existingMap = new Map(state.items.map((i) => [i.id, i]));
+          const merged: DisplayTask[] = freshItems.map((fresh) => {
+            const existing = existingMap.get(fresh.id);
+            if (!existing) return fresh;
+            // 本地刚收到完成通知而 API 快照还没落库完成时，不回退状态
+            if (existing.status === "completed" && fresh.status !== "completed") {
+              return existing;
+            }
+            // 同为下载中且本地有更高进度时保留高进度，避免旧快照导致进度条回跳
+            if (
+              existing.status === "downloading" &&
+              fresh.status === "downloading" &&
+              existing.progress > fresh.progress
+            ) {
+              return {
+                ...fresh,
+                progress: existing.progress,
+                downloadedBytes: Math.max(existing.downloadedBytes, fresh.downloadedBytes),
+              };
+            }
+            return fresh;
+          });
+          return { items: merged.sort((a, b) => b.id - a.id), tasks, loading: false, error: null };
         });
-        return { items: merged.sort((a, b) => b.id - a.id), tasks, loading: false };
-      });
-    } catch (e) {
-      set({ error: e instanceof Error ? e.message : "加载任务失败", loading: false });
-    }
+      } catch (e) {
+        // 保留已有列表数据，只给出中文错误提示
+        set({ error: toUserMessage(e, "加载任务列表失败，请稍后重试"), loading: false });
+      }
+    })();
+    loadInFlight = run.finally(() => {
+      loadInFlight = null;
+    });
+    return loadInFlight;
   },
 
   applyProgressUpdate: (update) => {
-	    set((state) => ({
-	      items: state.items.map((item) =>
-	        item.id === update.task_item_id
-	          ? {
-              ...item,
-              progress: update.status === "completed" || update.status === "processing" ? 100 : update.progress,
-              status: update.status as api.TaskStatus,
-              downloadedBytes: update.downloaded_bytes,
-              totalBytes: update.total_bytes,
-            }
-	          : item,
-	      ),
-	    }));
-	  },
+    set((state) => ({
+      items: state.items.map((item) => {
+        if (item.id !== update.task_item_id) return item;
+        // 已完成项不允许被迟到的 downloading 消息拉回低进度
+        if (item.status === "completed" && update.status !== "completed") {
+          return item;
+        }
+        if (update.status === "completed") {
+          return {
+            ...item,
+            status: "completed",
+            progress: 100,
+            downloadedBytes: Math.max(item.downloadedBytes, update.downloaded_bytes),
+            totalBytes: update.total_bytes || item.totalBytes,
+          };
+        }
+        if (update.status === "downloading") {
+          const samePhase = item.status === "downloading";
+          return {
+            ...item,
+            status: "downloading",
+            progress: samePhase ? Math.max(item.progress, update.progress) : update.progress,
+            downloadedBytes: samePhase
+              ? Math.max(item.downloadedBytes, update.downloaded_bytes)
+              : update.downloaded_bytes,
+            totalBytes: update.total_bytes || item.totalBytes,
+            failReason: undefined,
+          };
+        }
+        return {
+          ...item,
+          status: update.status as api.TaskStatus,
+          progress: update.progress,
+          downloadedBytes: update.downloaded_bytes,
+          totalBytes: update.total_bytes || item.totalBytes,
+        };
+      }),
+    }));
+  },
+
+  applyTerminalEvent: (update) => {
+    set((state) => ({
+      items: state.items.map((item) => {
+        if (item.id !== update.task_item_id) return item;
+        if (update.status === "completed") {
+          return {
+            ...item,
+            status: "completed",
+            progress: 100,
+            downloadedBytes: item.totalBytes || item.downloadedBytes,
+          };
+        }
+        if (update.status === "failed") {
+          return {
+            ...item,
+            status: "failed",
+            failReason: toUserMessage(update.failReason || "", "下载失败，请重新执行"),
+          };
+        }
+        return item;
+      }),
+    }));
+  },
 
   pauseItem: async (itemId) => {
     try {
@@ -151,7 +222,7 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
         ),
       }));
     } catch (e) {
-      console.error("暂停失败:", e);
+      notifyActionError(e, "暂停失败，请稍后重试");
     }
   },
 
@@ -164,44 +235,40 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
         ),
       }));
     } catch (e) {
-      console.error("恢复失败:", e);
+      notifyActionError(e, "恢复下载失败，请稍后重试");
     }
   },
 
   retryItem: async (itemId) => {
     try {
-      // 先本地立即更新状态为 pending，进度置 0，提升用户体验
+      // 先本地立即更新状态为 pending，进度置 0
       set((state) => ({
         items: state.items.map((item) =>
           item.id === itemId
-            ? { ...item, status: "pending", progress: 0, downloadedBytes: 0, totalBytes: 0 }
+            ? { ...item, status: "pending", progress: 0, downloadedBytes: 0, totalBytes: 0, failReason: undefined }
             : item,
         ),
       }));
       await api.retryDownload(itemId);
-      // 不立即 loadTasks，等待 WebSocket 推送更新
-      // 但如果 WebSocket 断开，3 秒后会由轮询机制自动刷新
+      // 不立即 loadTasks，等待 WebSocket 推送更新或断开时的轮询刷新
     } catch (e) {
-      console.error("重新执行失败:", e);
-      // 失败时还原真实状态
+      notifyActionError(e, "重新执行失败，请稍后重试");
       await get().loadTasks();
     }
   },
 
   retryAllFailed: async () => {
     try {
-      // 本地立即将所有 failed 项置为 pending
       set((state) => ({
         items: state.items.map((item) =>
           item.status === "failed"
-            ? { ...item, status: "pending", progress: 0, downloadedBytes: 0, totalBytes: 0 }
+            ? { ...item, status: "pending", progress: 0, downloadedBytes: 0, totalBytes: 0, failReason: undefined }
             : item,
         ),
       }));
       await api.retryAllFailed();
-      // 等待 WebSocket 推送或轮询更新
     } catch (e) {
-      console.error("全部失败重试失败:", e);
+      notifyActionError(e, "批量重试失败，请稍后重试");
       await get().loadTasks();
     }
   },
@@ -211,7 +278,7 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
       await api.pauseAll();
       await get().loadTasks();
     } catch (e) {
-      console.error("全部暂停失败:", e);
+      notifyActionError(e, "全部暂停失败，请稍后重试");
     }
   },
 
@@ -220,7 +287,7 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
       await api.resumeAll();
       await get().loadTasks();
     } catch (e) {
-      console.error("全部恢复失败:", e);
+      notifyActionError(e, "全部开始失败，请稍后重试");
     }
   },
 
@@ -229,7 +296,7 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
       await api.clearCompleted();
       await get().loadTasks();
     } catch (e) {
-      console.error("清空失败:", e);
+      notifyActionError(e, "清空已完成失败，请稍后重试");
     }
   },
 
@@ -237,13 +304,12 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
     try {
       const result = await api.verifyCompletedFiles();
       set({ lastVerifiedAt: new Date().toISOString() });
-      // 如果有缺失文件，刷新列表以更新状态
       if (result.missing_count > 0) {
         await get().loadTasks();
       }
       return result;
     } catch (e) {
-      console.error("文件校验失败:", e);
+      notifyActionError(e, "文件校验失败，请稍后重试");
       return { missing_count: 0 };
     }
   },

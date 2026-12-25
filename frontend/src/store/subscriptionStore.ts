@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import * as api from "../lib/api";
+import { toUserMessage } from "../lib/errorMessage";
 
 interface SubscriptionStore {
   // 订阅列表
@@ -67,7 +68,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       const subs = await api.fetchSubscriptions();
       set({ subscriptions: subs, loading: false });
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "加载订阅失败", loading: false });
+      set({ error: toUserMessage(e, "加载订阅失败"), loading: false });
     }
   },
 
@@ -79,7 +80,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadSubscriptions();
       return created;
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "添加订阅失败" });
+      set({ error: toUserMessage(e, "添加订阅失败") });
       return null;
     }
   },
@@ -90,7 +91,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await api.updateSubscription(subId, params);
       await get().loadSubscriptions();
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "更新订阅失败" });
+      set({ error: toUserMessage(e, "更新订阅失败") });
     }
   },
 
@@ -107,7 +108,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       });
       await get().loadSubscriptions();
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "删除订阅失败" });
+      set({ error: toUserMessage(e, "删除订阅失败") });
     }
   },
 
@@ -119,7 +120,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadNewItems(subId);
       return result;
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "扫描失败" });
+      set({ error: toUserMessage(e, "扫描失败") });
       return null;
     }
   },
@@ -137,7 +138,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
     } catch (e) {
       set((state) => ({
         itemsLoading: { ...state.itemsLoading, [subId]: false },
-        error: e instanceof Error ? e.message : "加载新作品失败",
+        error: toUserMessage(e, "加载新作品失败"),
       }));
     }
   },
@@ -148,7 +149,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadNewItems(subId);
       await get().loadSubscriptions();
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "入队下载失败" });
+      set({ error: toUserMessage(e, "入队下载失败") });
     }
   },
 
@@ -158,7 +159,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadNewItems(subId);
       await get().loadSubscriptions();
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "跳过失败" });
+      set({ error: toUserMessage(e, "跳过失败") });
     }
   },
 
@@ -168,7 +169,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadNewItems(subId);
       await get().loadSubscriptions();
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "跳过失败" });
+      set({ error: toUserMessage(e, "跳过失败") });
     }
   },
 
@@ -180,7 +181,7 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       await get().loadNewItems(subId);
       return result;
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : "扫描并下载失败" });
+      set({ error: toUserMessage(e, "扫描并下载失败") });
       return null;
     }
   },

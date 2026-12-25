@@ -9,6 +9,7 @@ import { useToastStore } from "../store/toastStore";
 import { useUiInputStore } from "../store/uiInputStore";
 import { HeroSection, HeroActions, HeroChip, HeroTextarea, ParseButton } from "../components/app/Hero";
 import { resultItemVariants } from "../lib/motion";
+import { toUserMessage } from "../lib/errorMessage";
 
 /** ISO8601 时间戳 → 短格式展示 */
 function formatTime(iso: string): string {
@@ -76,12 +77,12 @@ export default function BatchFetchPage() {
       await retryItems([index]);
       const updated = useParseStore.getState().batchResults[index];
       if (updated?.error) {
-        addToast(`该链接仍解析失败: ${updated.error}`, "error");
+        addToast(`该链接仍解析失败：${toUserMessage(updated.error, "链接解析失败")}`, "error");
       } else {
         addToast("重试成功", "success");
       }
     } catch (e) {
-      addToast(e instanceof Error ? e.message : "重试失败", "error");
+      addToast(toUserMessage(e, "重试解析失败"), "error");
     }
   };
 
@@ -203,7 +204,7 @@ export default function BatchFetchPage() {
       setImageSelection(new Map());
       setExpanded(new Set());
     } catch (e) {
-      addToast(e instanceof Error ? e.message : "下载入队失败", "error");
+      addToast(toUserMessage(e, "下载入队失败"), "error");
     }
   };
 
