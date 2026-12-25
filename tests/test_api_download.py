@@ -388,6 +388,115 @@ class TestClearCompleted:
         assert item_repo.get(downloading_id) is not None
         assert item_repo.get(failed_id) is not None
 
+    def test_clear_except_active_keeps_running_and_local_files(
+        self, api_client, memory_db, tmp_path
+    ):
+        """新「清空」接口清理完成/失败/暂停，保留排队/下载中/合并中，且不删本地成品。"""
+        task_repo = TaskRepository(memory_db)
+        item_repo = TaskItemRepository(memory_db)
+        local_file = tmp_path / "done.mp4"
+        local_file.write_bytes(b"video-bytes")
+
+        tid = task_repo.create(
+            Task(
+                id=None,
+                source_type="single",
+                source_url="x",
+                status="downloading",
+                download_dir=str(tmp_path),
+            )
+        )
+        ids = {}
+        for st in ("completed", "failed", "paused", "pending", "downloading", "processing"):
+            ids[st] = item_repo.create(
+                TaskItem(
+                    id=None,
+                    task_id=tid,
+                    aweme_id=f"a-{st}",
+                    url=f"http://x/{st}",
+                    type="video",
+                    status=st,
+                    local_path=str(local_file) if st == "completed" else None,
+                )
+            )
+
+        resp = api_client.post("/api/download/clear")
+        assert resp.status_code == 200
+        assert resp.json()["cleared_count"] == 3
+
+        assert item_repo.get(ids["completed"]) is None
+        assert item_repo.get(ids["failed"]) is None
+        assert item_repo.get(ids["paused"]) is None
+        assert item_repo.get(ids["pending"]) is not None
+        assert item_repo.get(ids["downloading"]) is not None
+        assert item_repo.get(ids["processing"]) is not None
+        # 本地已下载成品文件不被删除
+        assert local_file.is_file()
+        assert local_file.read_bytes() == b"video-bytes"
+
+    def test_clear_except_active_deletes_empty_parent_tasks(self, api_client, memory_db):
+        """全部可清记录删掉后空父任务一并清理，部分保留的父任务统计同步更新。"""
+        task_repo = TaskRepository(memory_db)
+        item_repo = TaskItemRepository(memory_db)
+        t1 = task_repo.create(
+            Task(
+                id=None,
+                source_type="single",
+                source_url="t1",
+                status="completed",
+                download_dir="/tmp",
+            )
+        )
+        item_repo.create(
+            TaskItem(
+                id=None,
+                task_id=t1,
+                aweme_id="c1",
+                url="http://x/1",
+                type="video",
+                status="completed",
+            )
+        )
+        t2 = task_repo.create(
+            Task(
+                id=None,
+                source_type="single",
+                source_url="t2",
+                status="completed",
+                total_items=2,
+                completed_items=2,
+                download_dir="/tmp",
+            )
+        )
+        item_repo.create(
+            TaskItem(
+                id=None,
+                task_id=t2,
+                aweme_id="c2",
+                url="http://x/2",
+                type="video",
+                status="completed",
+            )
+        )
+        item_repo.create(
+            TaskItem(
+                id=None,
+                task_id=t2,
+                aweme_id="d2",
+                url="http://x/3",
+                type="video",
+                status="downloading",
+            )
+        )
+
+        resp = api_client.post("/api/download/clear")
+        assert resp.status_code == 200
+        assert task_repo.get(t1) is None
+        parent2 = task_repo.get(t2)
+        assert parent2 is not None
+        assert parent2.total_items == 1
+        assert parent2.completed_items == 0
+
     def test_clear_completed_does_not_block_other_items(self, api_client, memory_db):
         """清空完成后进行中项状态和进度不变。"""
         task_repo = TaskRepository(memory_db)

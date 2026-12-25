@@ -74,7 +74,7 @@ export default function DownloadPage() {
   const {
     items, loading, error,
     loadTasks, applyProgressUpdate, applyTerminalEvent,
-    pauseItem, resumeItem, retryItem, retryAllFailed, pauseAll, resumeAll, clearCompleted,
+    pauseItem, resumeItem, retryItem, retryAllFailed, pauseAll, resumeAll, clearTaskList,
   } = useTaskStore();
   const { addToast } = useToastStore();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -194,7 +194,18 @@ export default function DownloadPage() {
       <div className="flex items-center gap-2 px-6 h-12 border-b border-border-light">
         <Button variant="ghost" size="sm" onClick={pauseAll}>全部暂停</Button>
         <Button variant="ghost" size="sm" onClick={resumeAll}>全部开始</Button>
-        <Button variant="ghost" size="sm" className="text-error" onClick={clearCompleted}>清空已完成</Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-error"
+          title="清空已完成、失败、已暂停的记录，保留下载中任务且不删除本地文件"
+          onClick={() => {
+            if (!window.confirm("确定清空已完成、失败和已暂停的记录吗？正在下载和排队中的任务会保留，本地已下载的文件不会被删除。")) return;
+            clearTaskList();
+          }}
+        >
+          清空
+        </Button>
         {ENABLE_METADATA_EXPORT && (
           <>
             <Button variant="ghost" size="sm" onClick={() => handleExportMetadata("json")}>导出 JSON</Button>

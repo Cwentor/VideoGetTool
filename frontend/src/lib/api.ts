@@ -165,8 +165,8 @@ export async function deleteTask(taskId: number): Promise<{ message: string }> {
   return request(`/download/tasks/${taskId}`, { method: "DELETE" });
 }
 
-export async function clearCompleted(): Promise<{ message: string }> {
-  return request("/download/clear-completed", { method: "POST" });
+export async function clearTaskList(): Promise<{ message: string; cleared_count: number }> {
+  return request("/download/clear", { method: "POST" });
 }
 
 // ============ 爬虫 API ============

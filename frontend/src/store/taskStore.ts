@@ -75,8 +75,8 @@ interface TaskStore {
   pauseAll: () => Promise<void>;
   /** 全部恢复 */
   resumeAll: () => Promise<void>;
-  /** 清空已完成 */
-  clearCompleted: () => Promise<void>;
+  /** 清空列表中非下载中的记录（保留本地文件） */
+  clearTaskList: () => Promise<void>;
 }
 
 /** 单飞锁：避免轮询/手动刷新并发叠加发起大量串行请求 */
@@ -295,12 +295,12 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
     }
   },
 
-  clearCompleted: async () => {
+  clearTaskList: async () => {
     try {
-      await api.clearCompleted();
+      await api.clearTaskList();
       await get().loadTasks();
     } catch (e) {
-      notifyActionError(e, "清空已完成失败，请稍后重试");
+      notifyActionError(e, "清空列表失败，请稍后重试");
     }
   },
 }));

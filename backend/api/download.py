@@ -626,6 +626,52 @@ async def delete_task(task_id: int):
     return {"message": f"任务 {task_id} 已删除"}
 
 
+@router.post("/clear")
+async def clear_except_active():
+    """清空列表中非下载中的记录（仅删数据库记录，不删除本地已下载文件）。
+
+    仅清理 ``completed`` / ``failed`` / ``paused`` 状态的记录；``downloading``、
+    ``processing``（合并中）与 ``pending``（排队中）一律保留，避免调度器队列里
+    的任务在记录删除后继续下载成无人追踪的孤儿文件。
+    """
+    if ctx.task_repo is None or ctx.task_item_repo is None:
+        raise HTTPException(status_code=503, detail="Service not ready")
+
+    clearable_statuses = ("completed", "failed", "paused")
+    affected_tasks: set[int] = set()
+    cleared_count = 0
+
+    for st in clearable_statuses:
+        for item in ctx.task_item_repo.get_by_status(st):
+            if item.id is None:
+                continue
+            # 查询间隙若调度器已改变状态，重新读库确认仍可清理
+            latest = ctx.task_item_repo.get(item.id)
+            if latest is None or latest.status not in clearable_statuses:
+                continue
+            # 与旧 clear-completed 一致只删数据库行，保留用户本地成品文件
+            ctx.task_item_repo.delete(item.id)
+            affected_tasks.add(item.task_id)
+            cleared_count += 1
+
+    for task_id in affected_tasks:
+        remaining = ctx.task_item_repo.get_by_task(task_id)
+        if not remaining:
+            ctx.task_repo.delete(task_id)
+        else:
+            completed_count = sum(1 for it in remaining if it.status == "completed")
+            ctx.task_repo.update_progress(
+                task_id,
+                completed_items=completed_count,
+                total_items=len(remaining),
+            )
+
+    return {
+        "message": f"已清空 {cleared_count} 条记录（保留下载中任务）",
+        "cleared_count": cleared_count,
+    }
+
+
 @router.post("/clear-completed")
 async def clear_completed():
     """清除所有已完成的任务项及空父任务。"""
