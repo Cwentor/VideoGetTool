@@ -482,8 +482,21 @@ export async function fetchSubscriptionItems(
 
 export async function acceptSubscriptionItem(
   itemId: number,
+  force = false,
 ): Promise<{ message: string; task_id: number; item_id: number }> {
-  return request(`/subscription/items/${itemId}/accept`, { method: "POST" });
+  return request(`/subscription/items/${itemId}/accept${force ? "?force=true" : ""}`, {
+    method: "POST",
+  });
+}
+
+export async function collectSubscriptionItems(
+  subId: number,
+  status: string = "new",
+): Promise<{ message: string; queued: number; task_id: number; scan_status: string; scan_error: string | null }> {
+  return request(
+    `/subscription/${subId}/items/collect?status=${encodeURIComponent(status)}`,
+    { method: "POST" },
+  );
 }
 
 export async function skipSubscriptionItem(

@@ -59,6 +59,10 @@ export default function SubscriptionPanel() {
     skipItem,
     skipAllNew,
     scanAndCollect,
+    itemFilters,
+    lastScans,
+    setItemFilter,
+    collectFiltered,
   } = useSubscriptionStore();
 
   // 添加表单
@@ -127,7 +131,8 @@ export default function SubscriptionPanel() {
       next.delete(subId);
       return next;
     });
-    if (result && result.new_count > 0) {
+    if (result) {
+      // 手动扫描后自动展开，方便查看「本次检查多少条 / 新增多少条」统计
       setExpanded((prev) => new Set(prev).add(subId));
     }
   };
@@ -152,9 +157,9 @@ export default function SubscriptionPanel() {
     setExpanded(next);
   };
 
-  const handleAccept = async (subId: number, itemId: number) => {
+  const handleAccept = async (subId: number, itemId: number, force = false) => {
     setProcessing((prev) => new Set(prev).add(itemId));
-    await acceptItem(subId, itemId);
+    await acceptItem(subId, itemId, force);
     setProcessing((prev) => {
       const next = new Set(prev);
       next.delete(itemId);
@@ -175,6 +180,19 @@ export default function SubscriptionPanel() {
   const handleSkipAll = async (subId: number) => {
     if (!window.confirm("确定跳过该订阅的全部新作品？")) return;
     await skipAllNew(subId);
+  };
+
+  const handleCollectFiltered = async (subId: number, status: string) => {
+    const label =
+      status === "all" ? "当前全部作品" : status === "accepted" ? "已入队作品" : "已跳过作品";
+    if (!window.confirm(`确定将列表中筛选出的「${label}」全部重新加入下载队列吗？`)) return;
+    setScanning((prev) => new Set(prev).add(subId));
+    await collectFiltered(subId, status);
+    setScanning((prev) => {
+      const next = new Set(prev);
+      next.delete(subId);
+      return next;
+    });
   };
 
   const handleCollectAll = async (subId: number) => {
@@ -407,36 +425,78 @@ export default function SubscriptionPanel() {
                   {/* 新作品列表 */}
                   {isExpanded && (
                     <div className="border-t border-border-light px-4 py-3">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs text-text-secondary">
-                          新作品 {items.length} 个
-                          {itemsLoadingFlag && (
-                            <Loader2 size={12} className="inline ml-1 animate-spin" />
-                          )}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 text-xs text-text-secondary">
+                          <select
+                            aria-label="作品状态筛选"
+                            value={itemFilters[sub.id] ?? "new"}
+                            onChange={(e) => setItemFilter(sub.id, e.target.value)}
+                            className="h-7 px-2 rounded-md border border-border-light bg-bg-input text-xs text-text-primary outline-none cursor-pointer"
+                          >
+                            <option value="new">新作品</option>
+                            <option value="all">全部作品</option>
+                            <option value="accepted">已入队</option>
+                            <option value="skipped">已跳过</option>
+                          </select>
+                          <span>
+                            共 {items.length} 条
+                            {itemsLoadingFlag && (
+                              <Loader2 size={12} className="inline ml-1 animate-spin" />
+                            )}
+                          </span>
+                        </div>
                         <div className="flex gap-2">
                           <Button
                             variant="ghost"
                             size="sm"
                             disabled={items.length === 0}
-                            onClick={() => handleCollectAll(sub.id)}
-                            title="扫描并入队全部新作品"
+                            onClick={() => {
+                              const f = itemFilters[sub.id] ?? "new";
+                              if (f === "new") handleCollectAll(sub.id);
+                              else handleCollectFiltered(sub.id, f);
+                            }}
+                            title={
+                              (itemFilters[sub.id] ?? "new") === "new"
+                                ? "扫描主页并将全部新作品入队下载"
+                                : "将当前筛选显示的全部作品重新加入下载队列"
+                            }
                           >
                             <Download size={14} className="mr-1" />
                             全部下载
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-warning"
-                            disabled={items.length === 0}
-                            onClick={() => handleSkipAll(sub.id)}
-                          >
-                            <Ban size={14} className="mr-1" />
-                            全部跳过
-                          </Button>
+                          {(itemFilters[sub.id] ?? "new") === "new" && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-warning"
+                              disabled={items.length === 0}
+                              onClick={() => handleSkipAll(sub.id)}
+                            >
+                              <Ban size={14} className="mr-1" />
+                              全部跳过
+                            </Button>
+                          )}
                         </div>
                       </div>
+
+                      {lastScans[sub.id] && (
+                        <div className="mb-2 text-xs text-text-secondary flex flex-wrap items-center gap-1.5">
+                          <span>
+                            上次扫描：检查 {lastScans[sub.id].scanned_items} 条作品，新增{" "}
+                            {lastScans[sub.id].new_count} 条新作品
+                          </span>
+                          {lastScans[sub.id].scanned_items > lastScans[sub.id].new_count &&
+                            (itemFilters[sub.id] ?? "new") === "new" && (
+                              <button
+                                type="button"
+                                className="text-purple-500 hover:underline cursor-pointer"
+                                onClick={() => setItemFilter(sub.id, "all")}
+                              >
+                                （其余已在列表中，点击查看全部作品）
+                              </button>
+                            )}
+                        </div>
+                      )}
 
                       {itemsLoadingFlag && items.length === 0 ? (
                         <div className="py-4 text-center text-text-disabled text-xs">
@@ -444,7 +504,9 @@ export default function SubscriptionPanel() {
                         </div>
                       ) : items.length === 0 ? (
                         <div className="py-4 text-center text-text-disabled text-xs">
-                          暂无新作品，点击右上角刷新图标立即扫描
+                          {(itemFilters[sub.id] ?? "new") === "new"
+                            ? "暂无未处理的新作品。已入队或已跳过的作品不在此列表，可切换上方筛选查看「全部作品」。"
+                            : "当前筛选条件下暂无作品"}
                         </div>
                       ) : (
                         <div className="divide-y divide-border-light">
@@ -487,30 +549,45 @@ export default function SubscriptionPanel() {
                                 <span className="text-xs text-text-secondary w-16 flex-shrink-0">
                                   {typeLabel}
                                 </span>
+                                {item.status !== "new" && (
+                                  <span
+                                    className={`text-xs w-12 text-center flex-shrink-0 ${
+                                      item.status === "accepted"
+                                        ? "text-success"
+                                        : "text-text-disabled"
+                                    }`}
+                                  >
+                                    {item.status === "accepted" ? "已入队" : "已跳过"}
+                                  </span>
+                                )}
                                 <Button
-                                  variant="primary"
+                                  variant={item.status === "new" ? "primary" : "ghost"}
                                   size="sm"
                                   disabled={isProcessing}
-                                  onClick={() => handleAccept(sub.id, item.id)}
-                                  title="下载该作品"
+                                  onClick={() =>
+                                    handleAccept(sub.id, item.id, item.status !== "new")
+                                  }
+                                  title={item.status === "new" ? "下载该作品" : "重新入队下载该作品"}
                                 >
                                   {isProcessing ? (
                                     <Loader2 size={14} className="animate-spin" />
                                   ) : (
                                     <Download size={14} className="mr-1" />
                                   )}
-                                  下载
+                                  {item.status === "accepted" ? "重新下载" : "下载"}
                                 </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="text-warning"
-                                  disabled={isProcessing}
-                                  onClick={() => handleSkip(sub.id, item.id)}
-                                  title="跳过该作品"
-                                >
-                                  跳过
-                                </Button>
+                                {item.status === "new" && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="text-warning"
+                                    disabled={isProcessing}
+                                    onClick={() => handleSkip(sub.id, item.id)}
+                                    title="跳过该作品"
+                                  >
+                                    跳过
+                                  </Button>
+                                )}
                               </div>
                             );
                           })}

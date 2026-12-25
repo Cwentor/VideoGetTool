@@ -324,18 +324,18 @@ async def list_subscription_items(
 
 
 @router.post("/items/{item_id}/accept")
-async def accept_subscription_item(item_id: int):
+async def accept_subscription_item(item_id: int, force: bool = False):
     """接受订阅作品：解析详情并入队下载，标记为已接受。
 
-    复用 /api/download/start 的入队逻辑：创建 Task（source_type='subscription'），
-    将作品信息（含 aweme_id）作为 items 传入，由下载流程完成详情解析与直链获取。
+    force=False（默认）保持原行为：仅 new 状态可入队，已处理返回 400；
+    force=True 用于用户在「全部作品/已入队」列表中主动点「重新下载」。
     """
     if ctx.subscription_repo is None or ctx.scheduler is None:
         raise HTTPException(status_code=503, detail="Service not ready")
     item = ctx.subscription_repo.get_item(item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="订阅作品不存在")
-    if item.status != SubscriptionItemStatus.NEW.value:
+    if not force and item.status != SubscriptionItemStatus.NEW.value:
         raise HTTPException(status_code=400, detail="该作品已被处理")
 
     # 复用下载入队逻辑
@@ -371,6 +371,65 @@ async def skip_subscription_item(item_id: int):
         raise HTTPException(status_code=404, detail="订阅作品不存在")
     ctx.subscription_repo.update_item_status(item_id, SubscriptionItemStatus.SKIPPED.value)
     return {"message": "已跳过", "item_id": item_id}
+
+
+@router.post("/{sub_id}/items/collect")
+async def collect_subscription_items(sub_id: int, status: str = "new"):
+    """按当前列表筛选状态批量入队作品（不触发重新扫描）。
+
+    status 可取 new / accepted / skipped / all（all 包含全部状态）。
+    """
+    if ctx.subscription_repo is None or ctx.scheduler is None:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    sub = ctx.subscription_repo.get(sub_id)
+    if sub is None:
+        raise HTTPException(status_code=404, detail="订阅不存在")
+    if status not in ("new", "accepted", "skipped", "all"):
+        raise HTTPException(status_code=400, detail="状态参数非法")
+
+    query_status = None if status == "all" else status
+    target_items = ctx.subscription_repo.get_items(sub_id, status=query_status)
+    if not target_items:
+        return {
+            "message": "没有可入队的作品",
+            "queued": 0,
+            "task_id": 0,
+            "scan_status": "ok",
+            "scan_error": None,
+        }
+
+    from backend.api.download import enqueue_download_items
+
+    payload = [
+        {
+            "url": it.url,
+            "title": it.title,
+            "author": it.author,
+            "type": it.type,
+            "aweme_id": it.aweme_id,
+            "cover_url": it.cover_url,
+            "image_count": it.image_count,
+        }
+        for it in target_items
+    ]
+    task_id = await enqueue_download_items(
+        source_type="subscription",
+        source_url=sub.url,
+        items=payload,
+        download_dir=None,
+    )
+    for it in target_items:
+        if it.id is not None:
+            ctx.subscription_repo.update_item_status(
+                it.id, SubscriptionItemStatus.ACCEPTED.value
+            )
+    return {
+        "message": f"已入队 {len(target_items)} 个作品",
+        "queued": len(target_items),
+        "task_id": task_id,
+        "scan_status": "ok",
+        "scan_error": None,
+    }
 
 
 @router.post("/{sub_id}/items/skip-all-new")

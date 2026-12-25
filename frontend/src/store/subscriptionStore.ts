@@ -13,6 +13,10 @@ interface SubscriptionStore {
   // 各订阅的新作品列表（subscription_id → items）
   newItems: Record<number, api.SubscriptionItemResponse[]>;
   itemsLoading: Record<number, boolean>;
+  /** 各订阅列表查看状态筛选：new / all / accepted / skipped（默认 new） */
+  itemFilters: Record<number, string>;
+  /** 各订阅最近一次手动扫描统计 */
+  lastScans: Record<number, api.ScanResultResponse>;
 
   /** 加载订阅列表 */
   loadSubscriptions: () => Promise<void>;
@@ -41,10 +45,14 @@ interface SubscriptionStore {
   deleteSubscription: (subId: number) => Promise<void>;
   /** 立即扫描 */
   scanSubscription: (subId: number) => Promise<api.ScanResultResponse | null>;
-  /** 加载某订阅的新作品 */
+  /** 加载某订阅当前筛选状态下的作品列表 */
   loadNewItems: (subId: number) => Promise<void>;
-  /** 接受（下载）单个新作品 */
-  acceptItem: (subId: number, itemId: number) => Promise<void>;
+  /** 切换某订阅列表的状态筛选 */
+  setItemFilter: (subId: number, status: string) => Promise<void>;
+  /** 按当前筛选状态批量入队（不重新扫描） */
+  collectFiltered: (subId: number, status: string) => Promise<void>;
+  /** 接受（下载）单个作品；force 允许重新下载已处理项 */
+  acceptItem: (subId: number, itemId: number, force?: boolean) => Promise<void>;
   /** 跳过单个新作品 */
   skipItem: (subId: number, itemId: number) => Promise<void>;
   /** 跳过某订阅全部新作品 */
@@ -61,6 +69,8 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
   error: null,
   newItems: {},
   itemsLoading: {},
+  itemFilters: {},
+  lastScans: {},
 
   loadSubscriptions: async () => {
     set({ loading: true, error: null });
@@ -116,6 +126,9 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
     set({ error: null });
     try {
       const result = await api.scanSubscription(subId);
+      set((state) => ({
+        lastScans: { ...state.lastScans, [subId]: result },
+      }));
       await get().loadSubscriptions();
       await get().loadNewItems(subId);
       return result;
@@ -130,7 +143,11 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
       itemsLoading: { ...state.itemsLoading, [subId]: true },
     }));
     try {
-      const items = await api.fetchSubscriptionItems(subId, "new");
+      const filter = get().itemFilters[subId] ?? "new";
+      const items = await api.fetchSubscriptionItems(
+        subId,
+        filter === "all" ? undefined : filter,
+      );
       set((state) => ({
         newItems: { ...state.newItems, [subId]: items },
         itemsLoading: { ...state.itemsLoading, [subId]: false },
@@ -143,9 +160,27 @@ export const useSubscriptionStore = create<SubscriptionStore>((set, get) => ({
     }
   },
 
-  acceptItem: async (subId, itemId) => {
+  setItemFilter: async (subId, status) => {
+    set((state) => ({
+      itemFilters: { ...state.itemFilters, [subId]: status },
+    }));
+    await get().loadNewItems(subId);
+  },
+
+  collectFiltered: async (subId, status) => {
+    set({ error: null });
     try {
-      await api.acceptSubscriptionItem(itemId);
+      await api.collectSubscriptionItems(subId, status);
+      await get().loadSubscriptions();
+      await get().loadNewItems(subId);
+    } catch (e) {
+      set({ error: toUserMessage(e, "批量入队下载失败") });
+    }
+  },
+
+  acceptItem: async (subId, itemId, force = false) => {
+    try {
+      await api.acceptSubscriptionItem(itemId, force);
       await get().loadNewItems(subId);
       await get().loadSubscriptions();
     } catch (e) {
