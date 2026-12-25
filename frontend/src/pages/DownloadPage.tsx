@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef } from "react";
+import { useEffect, useCallback, useRef, useState } from "react";
 import { Search, RefreshCw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -14,6 +14,61 @@ import type { WsMessage } from "../hooks/useWebSocket";
 // 元数据导出按钮开关：关闭时不渲染，处理函数与 API 封装保留
 const ENABLE_METADATA_EXPORT = false;
 
+type StatusFilter = "all" | "downloading" | "pending" | "paused" | "completed" | "failed";
+
+interface StatusCategory {
+  key: StatusFilter;
+  label: string;
+  textClass: string;
+  activeClass: string;
+  match: (status: api.TaskStatus) => boolean;
+}
+
+const STATUS_CATEGORIES: StatusCategory[] = [
+  {
+    key: "all",
+    label: "总数",
+    textClass: "text-text-secondary",
+    activeClass: "border-purple-500 bg-bg-selected text-text-primary",
+    match: () => true,
+  },
+  {
+    key: "downloading",
+    label: "下载中",
+    textClass: "text-purple-500",
+    activeClass: "border-purple-500 bg-bg-selected text-purple-500",
+    match: (s) => s === "downloading" || s === "processing",
+  },
+  {
+    key: "pending",
+    label: "等待中",
+    textClass: "text-text-secondary",
+    activeClass: "border-purple-300 bg-bg-selected text-text-primary",
+    match: (s) => s === "pending",
+  },
+  {
+    key: "paused",
+    label: "已暂停",
+    textClass: "text-warning",
+    activeClass: "border-warning bg-bg-selected text-warning",
+    match: (s) => s === "paused",
+  },
+  {
+    key: "completed",
+    label: "已完成",
+    textClass: "text-success",
+    activeClass: "border-success bg-bg-selected text-success",
+    match: (s) => s === "completed",
+  },
+  {
+    key: "failed",
+    label: "失败",
+    textClass: "text-error",
+    activeClass: "border-error bg-bg-selected text-error",
+    match: (s) => s === "failed",
+  },
+];
+
 export default function DownloadPage() {
   const { downloadSearch: search, setDownloadSearch: setSearch } = useUiInputStore();
   const {
@@ -23,6 +78,7 @@ export default function DownloadPage() {
     verifyFiles,
   } = useTaskStore();
   const { addToast } = useToastStore();
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const handleDeleteItem = async (itemId: number) => {
@@ -101,11 +157,14 @@ export default function DownloadPage() {
     };
   }, [connected, loadTasks]);
 
-  // 过滤
+  // 过滤：状态分类 + 关键词叠加
+  const activeCategory =
+    STATUS_CATEGORIES.find((c) => c.key === statusFilter) ?? STATUS_CATEGORIES[0];
   const filtered = items.filter(
     (t) =>
-      t.title.toLowerCase().includes(search.toLowerCase()) ||
-      t.author.toLowerCase().includes(search.toLowerCase()),
+      activeCategory.match(t.status) &&
+      (t.title.toLowerCase().includes(search.toLowerCase()) ||
+        t.author.toLowerCase().includes(search.toLowerCase())),
   );
 
   // 统计
@@ -114,6 +173,25 @@ export default function DownloadPage() {
     downloading: items.filter((t) => t.status === "downloading").length,
     completed: items.filter((t) => t.status === "completed").length,
     failed: items.filter((t) => t.status === "failed").length,
+  };
+
+  const categoryCounts: Record<StatusFilter, number> = {
+    all: stats.total,
+    downloading: 0,
+    pending: 0,
+    paused: 0,
+    completed: 0,
+    failed: 0,
+  };
+  for (const t of items) {
+    for (const cat of STATUS_CATEGORIES) {
+      if (cat.key !== "all" && cat.match(t.status)) categoryCounts[cat.key] += 1;
+    }
+  }
+
+  const handleCategoryClick = (key: StatusFilter) => {
+    // 再次点击已选中的分类则取消筛选回到全部
+    setStatusFilter((prev) => (prev === key ? "all" : key));
   };
 
   return (
@@ -148,11 +226,32 @@ export default function DownloadPage() {
         )}
         <div className="flex-1" />
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-3 text-xs text-text-secondary mr-2">
-            <span>总数 {stats.total}</span>
-            {stats.downloading > 0 && <span className="text-purple-500">下载中 {stats.downloading}</span>}
-            {stats.completed > 0 && <span className="text-success">已完成 {stats.completed}</span>}
-            {stats.failed > 0 && <span className="text-error">失败 {stats.failed}</span>}
+          <div className="flex items-center gap-1.5 text-xs mr-2" role="group" aria-label="按状态筛选任务">
+            {STATUS_CATEGORIES.map((cat) => {
+              const active = statusFilter === cat.key;
+              return (
+                <button
+                  key={cat.key}
+                  type="button"
+                  aria-pressed={active}
+                  title={
+                    cat.key === "all"
+                      ? "显示全部任务"
+                      : active
+                        ? `取消「${cat.label}」筛选，显示全部任务`
+                        : `点击只显示「${cat.label}」任务`
+                  }
+                  onClick={() => handleCategoryClick(cat.key)}
+                  className={`px-2 py-1 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? cat.activeClass
+                      : `border-transparent hover:bg-bg-hover ${cat.textClass}`
+                  }`}
+                >
+                  {cat.label} {categoryCounts[cat.key]}
+                </button>
+              );
+            })}
           </div>
           <div className="relative w-48">
             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-disabled" />
@@ -190,7 +289,16 @@ export default function DownloadPage() {
           search ? (
             <div className="flex flex-col items-center justify-center h-full text-text-disabled">
               <p className="text-base font-medium text-text-primary">没有匹配的任务</p>
-              <p className="text-sm mt-1">试试其他关键词</p>
+              <p className="text-sm mt-1">
+                {statusFilter !== "all" ? "当前分类下没有符合搜索词的任务，可切换分类或修改关键词" : "试试其他关键词"}
+              </p>
+            </div>
+          ) : statusFilter !== "all" ? (
+            <div className="flex flex-col items-center justify-center h-full text-text-disabled gap-2">
+              <p className="text-base font-medium text-text-primary">「{activeCategory.label}」分类下暂无任务</p>
+              <Button variant="ghost" size="sm" onClick={() => setStatusFilter("all")}>
+                查看全部任务
+              </Button>
             </div>
           ) : (
             <div />
