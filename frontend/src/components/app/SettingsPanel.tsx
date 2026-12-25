@@ -184,7 +184,7 @@ export default function SettingsPanel() {
             open={openSection === "account"}
             onToggle={() => toggle("account")}
           >
-            <div className="px-8 py-2">
+            <div className="px-8 py-3 border-t border-border-default">
               <div className="flex items-center justify-between rounded-lg border border-border-default bg-bg-gray px-4 py-2">
                 <div className="flex items-center gap-3">
                   <Cookie size={18} className="text-purple-500" />
