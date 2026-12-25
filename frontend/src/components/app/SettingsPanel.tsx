@@ -184,20 +184,18 @@ export default function SettingsPanel() {
             open={openSection === "account"}
             onToggle={() => toggle("account")}
           >
-            <div className="mx-4 my-2.5 rounded-lg border border-border-default bg-bg-gray">
-              <div className="px-5 py-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <Cookie size={20} className="text-text-secondary" />
-                    <div>
-                      <span className="text-sm text-text-primary">Cookie 配置</span>
-                      <p className="text-xs text-text-disabled mt-0.5">管理抖音登录 Cookie</p>
-                    </div>
+            <div className="px-8 py-2">
+              <div className="flex items-center justify-between rounded-lg border border-border-default bg-bg-gray px-4 py-2">
+                <div className="flex items-center gap-3">
+                  <Cookie size={18} className="text-purple-500" />
+                  <div>
+                    <span className="text-sm font-medium text-text-primary">Cookie 配置</span>
+                    <p className="text-xs text-text-disabled mt-0.5">管理抖音登录 Cookie</p>
                   </div>
-                  <Button variant="secondary" size="sm" onClick={() => openPanel("cookie")}>
-                    管理
-                  </Button>
                 </div>
+                <Button variant="secondary" size="sm" onClick={() => openPanel("cookie")}>
+                  管理
+                </Button>
               </div>
             </div>
           </SectionCard>
