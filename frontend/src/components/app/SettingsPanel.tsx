@@ -184,12 +184,12 @@ export default function SettingsPanel() {
             open={openSection === "account"}
             onToggle={() => toggle("account")}
           >
-            <div className="px-8 py-3">
-              <div className="cookie-subcard flex items-center justify-between rounded-lg border border-border-default px-4 py-2">
+            <div className="px-5 py-3">
+              <div className="flex items-center justify-between h-12">
                 <div className="flex items-center gap-3">
                   <Cookie size={18} className="text-purple-500" />
                   <div>
-                    <span className="text-sm font-medium text-text-primary">Cookie 配置</span>
+                    <span className="text-sm text-text-primary">Cookie 配置</span>
                     <p className="text-xs text-text-disabled mt-0.5">管理抖音登录 Cookie</p>
                   </div>
                 </div>
